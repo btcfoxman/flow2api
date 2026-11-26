@@ -18,6 +18,10 @@ def supports_flow_model(model_config):
     return resolve_video_model(model_config.get("model_key")) is not None
 
 
+def transport_enabled(model_config):
+    return not model_config.get("native_video_only") or config.captcha_method == "native_cdp"
+
+
 async def uses_flow_only_protocol(db):
     """A capability snapshot, not a balance, cooldown or login health check."""
     if config.captcha_method != "native_cdp":
@@ -39,9 +43,9 @@ def log_capability_rejection(model, known_models, *, stage, request_id=None):
 
 
 async def model_transport_error(db, model_config):
-    if supports_flow_model(model_config):
-        return None
-    if await uses_flow_only_protocol(db):
+    if not transport_enabled(model_config) or (
+        not supports_flow_model(model_config) and await uses_flow_only_protocol(db)
+    ):
         return {"error": {"message": UNSUPPORTED_MODEL_MESSAGE, "type": "invalid_request_error",
                           "code": "model_not_supported", "status_code": 501}}
     return None

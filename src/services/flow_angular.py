@@ -126,6 +126,13 @@ def resolve_video_model(model):
     """Resolve public aliases without expanding beyond the supported catalog."""
     if not isinstance(model, str):
         return None
+    match = re.fullmatch(r"(macaron_cookie_(r2v_(?:[3-9]|10)s|edit_entry))(?:_(360p|720p))?", model)
+    if match:
+        base, mode, resolution = match.groups()
+        edit = mode == "edit_entry"
+        return VideoModel(base + ("_360p" if resolution == "360p" else ""),
+                          "omni12_edit" if edit else "omni12_reference",
+                          "jIps6" if edit else "MZZa6b", 4 if resolution == "360p" else 1)
     match = re.fullmatch(r"(abra_(?:t2v|r2v)_(?:4|6|8|10)s|abra_edit)(?:_(360p|720p))?", model)
     if match:
         base, resolution = match.groups()
@@ -166,6 +173,8 @@ def use_angular_video(model, *, models=(), families=()):
     spec = resolve_video_model(model)
     if spec is None:
         return False
+    if spec.family in {"omni12_reference", "omni12_edit"}:
+        return True
     if spec.family in VIDEO_FAMILIES and spec.family in families:
         return True
     return any(resolve_video_model(enabled) == spec for enabled in models)
@@ -337,6 +346,42 @@ def video_frame(image):
     return [None, image["mediaId"], None, None, None, [v if v else None for v in values]]
 
 
+_IMAGE_MENTION = re.compile(r"(?<![A-Za-z0-9_@])@(?:图片|图|image)[ \t]*([1-9][0-9]?)(?![A-Za-z0-9_])", re.I)
+
+
+def omni_reference_prompt(prompt, reference_images):
+    """Bind explicit image mentions in place, retaining the original attachment order."""
+    parts = []
+    offset = 0
+    for match in _IMAGE_MENTION.finditer(prompt):
+        index = int(match.group(1)) - 1
+        if index >= len(reference_images):
+            continue
+        if match.start() > offset:
+            parts.append([prompt[offset:match.start()]])
+        parts.append([None, [[reference_images[index]["mediaId"], match.group()]]])
+        offset = match.end()
+    if offset < len(prompt) or not parts:
+        parts.append([prompt[offset:]])
+    return [None, None, [parts]]
+
+
+def source_video_duration_ns(media, media_id, project_id):
+    """Read the duration of the requested project's source video, including sub-seconds."""
+    try:
+        if media[0] != media_id or media[1] != project_id:
+            raise ValueError
+        duration = media[7][1][2]
+        seconds, nanos = duration[0], duration[1] if len(duration) == 2 else 0
+        if (not isinstance(duration, list) or len(duration) not in (1, 2)
+                or type(seconds) is not int or seconds < 0
+                or type(nanos) is not int or not 0 <= nanos < 10**9):
+            raise ValueError
+        return seconds * 10**9 + nanos
+    except (IndexError, KeyError, TypeError, ValueError):
+        raise AngularProtocolError("Cannot read the source video duration for this project") from None
+
+
 def build_video_rpc(rest):
     requests = rest.get("requests") or []
     if len(requests) != 1:
@@ -393,12 +438,14 @@ def build_video_rpc(rest):
     refs = [[None, item["mediaId"]] for item in reference_images]
     if spec.family == "veo_reference" and len(refs) > 3:
         raise AngularProtocolError("Veo reference video accepts at most three images")
-    if spec.family in {"veo_reference", "abra_r2v"} and any(
+    if spec.family in {"veo_reference", "abra_r2v", "omni12_reference"} and any(
             request.get(key) for key in ("startImage", "endImage", "videoInput", "imageInputs")):
         raise AngularProtocolError("Reference video RPC does not accept frame or video inputs")
     batch = (rest.get("mediaGenerationContext") or {}).get("batchId") or str(uuid.uuid4())
     ids = [None, None, None, None, str(uuid.uuid4()), str(uuid.uuid4())]
     text_input = [None, None, [[[prompt]]]]
+    if spec.family in {"omni12_reference", "omni12_edit"}:
+        text_input = omni_reference_prompt(prompt, reference_images)
     if spec.family in {"abra_t2v", "veo_text"}:
         # YhhmEf / BatchAsyncGenerateVideoText, captured 2026-09-15.
         # Text/model/aspect/metadata are fields 1/2/3/5; no reference slot.
@@ -418,12 +465,18 @@ def build_video_rpc(rest):
         item = [text_input, spec.model_key, aspect, None,
                 video_frame(request.get("startImage")), video_frame(request.get("endImage")), ids]
         output_index = None
-    elif spec.family == "abra_edit":
+    elif spec.family in {"abra_edit", "omni12_edit"}:
         video = request.get("videoInput") or {}
         if not video.get("mediaId") or not video.get("endFrameIndex"):
             raise AngularProtocolError("Video edit requires media ID and end frame")
         item = [[None, video["mediaId"], video.get("startFrameIndex", 0), video["endFrameIndex"]],
                 text_input, spec.model_key, aspect, ids, None, None, None, refs]
+        if spec.family == "omni12_edit":
+            duration = video.get("sourceDurationNanos")
+            if type(duration) is not int or not 3 * 10**9 <= duration < 11 * 10**9:
+                raise AngularProtocolError("Omni 1.2 edit requires the source video duration")
+            seconds, nanos = divmod(duration, 10**9)
+            item[0].extend([None, [], [seconds, nanos] if nanos else [seconds]])
         output_index = 12
     else:
         if not refs:

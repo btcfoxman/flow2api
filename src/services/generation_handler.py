@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+import math
 import time
 from pathlib import Path
 from typing import Optional, AsyncGenerator, List, Dict, Any, Set
@@ -1086,6 +1087,25 @@ def _apply_veo_3_1_model_updates():
         credit_cost=10,
     )
 
+    # Omni 1.2 Flash. HTrJv lists an unsuffixed 720p key and a separate
+    # 360p key. The edit output takes its duration from the source video.
+    for resolution, rate in (("360p", 1), ("720p", 3)):
+        wire_suffix = "_360p" if resolution == "360p" else ""
+        output = "VIDEO_RESOLUTION_" + resolution.upper()
+        for seconds in range(3, 11):
+            base = f"macaron_cookie_r2v_{seconds}s"
+            entry = _make_abra_r2v_config(base + wire_suffix, output, seconds * rate)
+            entry.update(max_images=10, native_video_only=True)
+            MODEL_CONFIG[f"{base}_{resolution}"] = entry
+            if resolution == "720p":
+                MODEL_CONFIG[base] = dict(entry)
+        base = "macaron_cookie_edit_entry"
+        entry = _make_abra_edit_config(base + wire_suffix, output, 10 * rate)
+        entry.update(source_credit_rate=rate, native_video_only=True)
+        MODEL_CONFIG[f"{base}_{resolution}"] = entry
+        if resolution == "720p":
+            MODEL_CONFIG[base] = dict(entry)
+
 
 _apply_veo_3_1_model_updates()
 
@@ -1199,6 +1219,17 @@ def _validate_reference_video_duration(data: Optional[bytes]) -> Optional[float]
     if duration >= VIDEO_REFERENCE_REJECT_DURATION_SECONDS:
         raise ValueError(f"参考视频不能超过10秒，当前约 {duration:.2f} 秒")
     return duration
+
+
+def video_credit_reservation(model_config, video_bytes, video_media_id=None):
+    rate = model_config.get("source_credit_rate")
+    if rate and video_bytes and not video_media_id:
+        duration = _mp4_duration_seconds(video_bytes)
+        if duration:
+            return min(10, max(3, math.ceil(duration))) * rate
+    # A media ID is resolved on the selected account. Reserve the maximum
+    # for this entry model until the upstream balance is refreshed.
+    return model_config.get("credit_cost")
 
 
 class GenerationHandler:
@@ -1513,7 +1544,9 @@ class GenerationHandler:
 
         model_config = MODEL_CONFIG[model]
         generation_type = model_config["type"]
-        required_credits = model_config.get("credit_cost")
+        required_credits = video_credit_reservation(model_config, video_bytes, video_media_id)
+        if model_config.get("source_credit_rate"):
+            model_config = dict(model_config, credit_cost=required_credits)
         if required_credits is not None:
             required_credits = max(0, int(required_credits))
             perf_trace["required_credits"] = required_credits
@@ -2447,6 +2480,7 @@ class GenerationHandler:
             # 图片数量
             image_count = len(images) if images else 0
             has_video_input = bool(video_media_id or video_bytes)
+            source_duration_ns = None
 
             # ========== 验证和处理图片 ==========
 
@@ -2488,6 +2522,10 @@ class GenerationHandler:
                     self._mark_generation_failed(generation_result, error_msg, status_code=400)
                     yield self._create_error_response(error_msg, status_code=400)
                     return
+                if model_config.get("source_credit_rate") and video_bytes and not video_media_id:
+                    duration = _mp4_duration_seconds(video_bytes)
+                    if duration is not None:
+                        source_duration_ns = round(duration * 10**9)
                 if image_count < min_images or (max_images is not None and image_count > max_images):
                     error_msg = f"❌ 视频编辑模型需要 {min_images}-{max_images} 张参考图,当前提供了 {image_count} 张"
                     if stream:
@@ -2505,6 +2543,14 @@ class GenerationHandler:
                     frame_crops["end_crop"] = video_frame_crop(images[1], model_config["aspect_ratio"])
             start_media_id = None
             end_media_id = None
+            if model_config.get("source_credit_rate") and video_media_id:
+                source_duration_ns = await self.flow_client.get_source_video_duration_ns(
+                    token.id, project_id, video_media_id)
+            if source_duration_ns is not None and not 3 * 10**9 <= source_duration_ns < 11 * 10**9:
+                error_msg = "Omni 1.2 Flash 编辑的参考视频时长需为 3–10 秒档"
+                self._mark_generation_failed(generation_result, error_msg, status_code=400)
+                yield self._create_error_response(error_msg, status_code=400)
+                return
             reference_images = []
             video_end_frame_index = 240
 
@@ -2574,6 +2620,7 @@ class GenerationHandler:
                 except Exception as upload_error:
                     if (
                         upload_project_failover_attempted
+                        or (model_config.get("source_credit_rate") and video_media_id)
                         or not is_project_image_upload_invalid_argument_error(upload_error)
                     ):
                         raise
@@ -2671,6 +2718,16 @@ class GenerationHandler:
                             media_id=video_media_id,
                         )
                 debug_logger.log_info(f"[V2V] Uploaded {len(reference_images)} reference images, video={str(video_media_id or '')[:12]}...")
+                if model_config.get("source_credit_rate"):
+                    if source_duration_ns is None:
+                        source_duration_ns = await self.flow_client.get_source_video_duration_ns(
+                            token.id, project_id, video_media_id)
+                    if not 3 * 10**9 <= source_duration_ns < 11 * 10**9:
+                        error_msg = "Omni 1.2 Flash 编辑的参考视频时长需为 3–10 秒档"
+                        self._mark_generation_failed(generation_result, error_msg, status_code=400)
+                        yield self._create_error_response(error_msg, status_code=400)
+                        return
+                    video_end_frame_index = source_duration_ns * 24 // 10**9
                 if stream:
                     yield self._create_stream_chunk("提交视频生成任务...\n")
 
@@ -2745,6 +2802,7 @@ class GenerationHandler:
                     video_media_id=video_media_id,
                     reference_images=reference_images,
                     video_end_frame_index=video_end_frame_index,
+                    **({"source_duration_ns": source_duration_ns} if source_duration_ns is not None else {}),
                     output_resolution=model_config["output_resolution"],
                     user_paygate_tier=normalized_tier,
                     token_id=token.id,

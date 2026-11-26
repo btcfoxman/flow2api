@@ -10,6 +10,7 @@ from src.services.flow_angular import (
     AngularSubmissionUncertain,
     build_video_rpc,
     resolve_video_model,
+    source_video_duration_ns,
     use_angular_video,
 )
 from src.services.flow_client import FlowClient
@@ -42,6 +43,60 @@ def video_request(model, aspect="VIDEO_ASPECT_RATIO_LANDSCAPE"):
 
 
 class AngularModelTests(unittest.TestCase):
+    def test_omni12_reference_catalog_and_ordered_mentions(self):
+        for seconds in range(3, 11):
+            for suffix, rate in (("_360p", 1), ("_720p", 3), ("", 3)):
+                name = f"macaron_cookie_r2v_{seconds}s{suffix}"
+                with self.subTest(name=name):
+                    entry = MODEL_CONFIG[name]
+                    self.assertEqual(entry["credit_cost"], seconds * rate)
+                    rest = video_request(name, "VIDEO_ASPECT_RATIO_PORTRAIT")
+                    request = rest["requests"][0]
+                    request["videoModelKey"] = entry["model_key"]
+                    request["referenceImages"] = [{"mediaId": f"img{i}"} for i in range(1, 6)]
+                    request["textInput"] = {"prompt": "让@图片5 跟随 @Image1，回到@图5；保留@图6"}
+                    rpc, batch = build_video_rpc(rest)
+                    item = batch[0][0]
+                    self.assertEqual(rpc, "MZZa6b")
+                    self.assertEqual(item[0][2][0], [
+                        ["让"], [None, [["img5", "@图片5"]]], [" 跟随 "],
+                        [None, [["img1", "@Image1"]]], ["，回到"],
+                        [None, [["img5", "@图5"]]], ["；保留@图6"]])
+                    self.assertEqual(item[1], [[None, f"img{i}"] for i in range(1, 6)])
+                    self.assertEqual(item[2], name.removesuffix("_720p"))
+                    self.assertEqual(item[3], 1)
+                    self.assertEqual(item[11:], [[4]] if rate == 1 else [])
+                    self.assertTrue(use_angular_video(name))
+        for name in ("macaron_cookie_r2v_2s", "macaron_cookie_r2v_11s",
+                     "macaron_cookie_r2v_3s_1080p", "macaron_cookie_t2v_3s"):
+            self.assertIsNone(resolve_video_model(name))
+
+    def test_omni12_edit_preserves_source_time_and_project_binding(self):
+        video = [None, None, [8, 670_000_000]]
+        media = ["source", "project", None, None, None, None, None, [[], video]]
+        duration = source_video_duration_ns(media, "source", "project")
+        self.assertEqual(duration, 8_670_000_000)
+        for media_id, project in (("other", "project"), ("source", "other")):
+            with self.assertRaises(AngularProtocolError):
+                source_video_duration_ns(media, media_id, project)
+        for suffix in ("_360p", "_720p"):
+            name = "macaron_cookie_edit_entry" + suffix
+            rest = video_request(name, "VIDEO_ASPECT_RATIO_PORTRAIT")
+            request = rest["requests"][0]
+            request["videoInput"] = {"mediaId": "source", "startFrameIndex": 0,
+                                     "endFrameIndex": 208, "sourceDurationNanos": duration}
+            request["textInput"] = {"prompt": "plain text"}
+            rpc, batch = build_video_rpc(rest)
+            self.assertEqual(rpc, "jIps6")
+            item = batch[0][0]
+            self.assertEqual(item[0], [None, "source", 0, 208, None, [], [8, 670_000_000]])
+            self.assertEqual(item[1], [None, None, [[["plain text"]]]])
+            self.assertEqual(item[8], [[None, "image-test"]])
+            self.assertEqual(item[12:], [[4]] if suffix == "_360p" else [])
+            del request["videoInput"]["sourceDurationNanos"]
+            with self.assertRaises(AngularProtocolError):
+                build_video_rpc(rest)
+
     def test_resolution_duration_and_aspect_matrix_matches_public_catalog(self):
         for model in ABRA_MODELS:
             for aspect, aspect_code in [("VIDEO_ASPECT_RATIO_LANDSCAPE", 2), ("VIDEO_ASPECT_RATIO_PORTRAIT", 1)]:
@@ -196,6 +251,24 @@ class AngularFamilyRoutingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("headers", call)
                 self.assertEqual(result["operations"][0]["tokenId"], 9)
                 self.assertEqual(result["operations"][0]["transport"], "angular")
+        self.client._make_request.assert_not_awaited()
+
+    async def test_omni_edit_reads_existing_source_and_submits_once(self):
+        source = ["source", "project-test", None, None, None, None, None,
+                  [[], [None, None, [8, 670_000_000]]]]
+        accepted = ["new-media", "project-test", "workflow", None, None,
+                    [None] * 8 + [[2]], None, []]
+        self.service.fetch_json.side_effect = [{"rpc_payload": source}, {"rpc_payload": [accepted]}]
+        duration = await self.client.get_source_video_duration_ns(9, "project-test", "source")
+        rest = video_request("macaron_cookie_edit_entry_360p")
+        rest["requests"][0]["videoInput"] = {
+            "mediaId": "source", "endFrameIndex": 208, "sourceDurationNanos": duration}
+        response = await self.submit(rest)
+        read, submit = self.service.fetch_json.await_args_list
+        self.assertEqual(read.kwargs["json_data"], {"rpc_id": "as29s", "payload": ["source"]})
+        self.assertEqual(submit.kwargs["json_data"]["rpc_id"], "jIps6")
+        self.assertEqual(submit.kwargs["json_data"]["payload"][0][0][0][-1], [8, 670_000_000])
+        self.assertEqual(response["operations"][0]["mediaName"], "new-media")
         self.client._make_request.assert_not_awaited()
 
     async def test_explicit_720p_alias_selects_canonical_upstream_key(self):

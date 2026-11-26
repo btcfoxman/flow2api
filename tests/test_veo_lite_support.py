@@ -15,6 +15,7 @@ from src.services.generation_handler import (
     _video_end_frame_index_from_bytes,
     _video_offset_end_from_duration,
     _video_generation_failure_response,
+    video_credit_reservation,
 )
 
 
@@ -98,6 +99,15 @@ class VeoLiteGenerationHandlerTests(unittest.TestCase):
         self.assertEqual(_video_offset_end_from_duration(10.75), "10s")
         with self.assertRaisesRegex(ValueError, "参考视频不能超过10秒"):
             _validate_reference_video_duration(self._mp4_with_duration(11))
+
+    def test_omni_edit_reserves_for_the_source_duration_without_mutating_catalog(self):
+        for resolution, rate in (("360p", 1), ("720p", 3)):
+            entry = MODEL_CONFIG[f"macaron_cookie_edit_entry_{resolution}"]
+            self.assertEqual(video_credit_reservation(entry, self._mp4_with_duration(8)), 8 * rate)
+            self.assertEqual(video_credit_reservation(entry, self._mp4_with_duration(8.67)), 9 * rate)
+            self.assertEqual(video_credit_reservation(entry, None), 10 * rate)
+            self.assertEqual(video_credit_reservation(entry, self._mp4_with_duration(3), "source-id"), 10 * rate)
+            self.assertEqual(entry["credit_cost"], 10 * rate)
 
     def test_video_policy_failure_uses_client_error_status(self):
         message, status_code = _video_generation_failure_response("PUBLIC_ERROR_UNSAFE_GENERATION")

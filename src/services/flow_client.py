@@ -24,7 +24,7 @@ from .browser_cookie_utils import serialize_cookie_header
 from .flow_angular import (AngularProtocolError, AngularSubmissionUncertain, AngularRpcRejected, build_video_rpc,
                           use_angular_video, video_operations, build_image_rpc, image_result, FLOW_RPC_URL,
                           build_create_project_rpc, created_project, build_image_upload_rpc, uploaded_image_id,
-                          build_image_upsample_rpc, upscaled_image)
+                          build_image_upsample_rpc, upscaled_image, source_video_duration_ns)
 
 try:
     import httpx
@@ -634,6 +634,11 @@ class FlowClient:
         respect_fingerprint_proxy = True
         native_token_id = fingerprint.get("native_token_id") if isinstance(fingerprint, dict) else None
         is_video_submit = "video:" in url and "batchCheckAsyncVideoGenerationStatus" not in url
+        requests = json_data.get("requests") or []
+        model = requests[0].get("videoModelKey") if len(requests) == 1 else None
+        if (is_video_submit and isinstance(model, str) and model.startswith("macaron_cookie_")
+                and (captcha_method != "native_cdp" or not native_token_id)):
+            raise NativeSessionError("flow_native_transport_required", protocol="angular", stage="submission_preflight")
         flow_account = await self._flow_submission_account(token_id) if is_video_submit else None
         if is_video_submit:
             await admit_queued_video_submission()
@@ -646,8 +651,6 @@ class FlowClient:
                 from .browser_captcha_native_cdp import BrowserCaptchaService
 
                 service = await BrowserCaptchaService.get_instance(self.db)
-                requests = json_data.get("requests") or []
-                model = requests[0].get("videoModelKey") if len(requests) == 1 else None
                 if (flow_account
                         or use_angular_video(model, models=config.flow_angular_video_models,
                                              families=config.flow_angular_video_families)):
@@ -2732,6 +2735,7 @@ class FlowClient:
         user_paygate_tier: str = "PAYGATE_TIER_ONE",
         token_id: Optional[int] = None,
         token_video_concurrency: Optional[int] = None,
+        source_duration_ns: Optional[int] = None,
     ) -> dict:
         url = f"{self.api_base_url}/video:batchAsyncGenerateVideoEditVideo"
         max_retries = self._captcha_aware_max_retries()
@@ -2804,7 +2808,8 @@ class FlowClient:
                     "videoInput": {
                         "mediaId": video_media_id,
                         "startFrameIndex": 0,
-                        "endFrameIndex": max(1, int(video_end_frame_index or 240))
+                        "endFrameIndex": max(1, int(video_end_frame_index or 240)),
+                        **({"sourceDurationNanos": source_duration_ns} if source_duration_ns is not None else {}),
                     },
                     "referenceImages": reference_images
                 }]
@@ -3660,6 +3665,16 @@ class FlowClient:
             allow_urllib_fallback=False,
             apply_default_client_headers=False,
         )
+
+    async def get_source_video_duration_ns(self, token_id, project_id, media_id):
+        from .browser_captcha_native_cdp import BrowserCaptchaService
+
+        service = await BrowserCaptchaService.get_instance(self.db)
+        result = await service.fetch_json(
+            token_id=token_id, project_id=project_id, url=FLOW_RPC_URL,
+            json_data={"rpc_id": "as29s", "payload": [media_id]},
+            timeout=self._get_video_poll_timeout())
+        return source_video_duration_ns(result["rpc_payload"], media_id, project_id)
 
     async def get_media_url_redirect(
         self,

@@ -39,10 +39,11 @@ from ..services.generation_handler import (
     MODEL_CONFIG,
     GenerationHandler,
     _validate_reference_video_duration,
+    video_credit_reservation,
 )
 from ..services.browser_captcha_extension import ExtensionCaptchaService
 from ..services.model_capabilities import (
-    log_capability_rejection, supports_flow_model, uses_flow_only_protocol,
+    log_capability_rejection, supports_flow_model, transport_enabled, uses_flow_only_protocol,
 )
 
 router = APIRouter()
@@ -316,6 +317,8 @@ def _ensure_generation_handler() -> GenerationHandler:
 def _build_model_description(model_config: Dict[str, Any]) -> str:
     """Build a human-readable description for model listing endpoints."""
     description = f"{model_config['type'].capitalize()} generation"
+    if model_config.get("model_key", "").startswith("macaron_cookie_"):
+        return f"Omni 1.2 Flash - {model_config['model_key']}"
     if model_config["type"] == "image":
         description += f" - {model_config['model_name']}"
     else:
@@ -331,7 +334,8 @@ def _get_openai_model_catalog(*, flow_only: bool = False) -> List[Dict[str, str]
             "description": _build_model_description(model_config),
         }
         for model_id, model_config in MODEL_CONFIG.items()
-        if not flow_only or supports_flow_model(model_config)
+        if (not flow_only or supports_flow_model(model_config))
+        and transport_enabled(model_config)
     ]
 
 
@@ -1594,7 +1598,7 @@ async def _process_async_video_queue_item(queue_item: Dict[str, Any]) -> float:
             last_error=capability_error["error"]["message"], request_payload="{}")
         return 0.0
 
-    required_credits = model_config.get("credit_cost")
+    required_credits = video_credit_reservation(model_config, normalized.video_bytes, normalized.video_media_id)
     token = await handler.load_balancer.select_token(
         for_video_generation=True,
         model=normalized.model,
