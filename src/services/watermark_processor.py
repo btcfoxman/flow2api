@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from ..core.config import config
+from ..core.result_urls import rewrite_result_url
 from ..core.logger import debug_logger
 from .s3_uploader import S3Uploader
 
@@ -18,9 +19,10 @@ AIID_ROOT_DOMAIN = "aiid.edu.kg"
 class WatermarkProcessor:
     """Apply the caller's watermark policy to completed Google video URLs."""
 
-    def __init__(self) -> None:
+    def __init__(self, result_storage=None) -> None:
+        self.result_storage = result_storage
         self._semaphore = self._build_semaphore()
-        self._s3_uploader = S3Uploader()
+        self._s3_uploader = self.result_storage or S3Uploader()
 
     def _build_semaphore(self) -> asyncio.Semaphore:
         concurrency = getattr(config, "gwt_video_concurrency", 1)
@@ -32,7 +34,7 @@ class WatermarkProcessor:
 
     def refresh_runtime_config(self) -> None:
         self._semaphore = self._build_semaphore()
-        self._s3_uploader = S3Uploader()
+        self._s3_uploader = self.result_storage or S3Uploader()
 
     def proxy_google_url(self, url: str) -> str:
         if not isinstance(url, str):
@@ -99,6 +101,8 @@ class WatermarkProcessor:
         if not url:
             return url
         if watermark:
+            if rewrite_result_url(url, config.result_storage_config["result_url_rewrite_map"]) != url:
+                return url
             return self.proxy_google_url(url)
         if FLOW_GOOGLE_ORIGIN not in url:
             return url
@@ -109,9 +113,14 @@ class WatermarkProcessor:
                 public_base_url=public_base_url,
             )
         except Exception as exc:
+            if self.result_storage and self.result_storage.enabled:
+                from .s3_center import ResultStorageError
+                raise ResultStorageError("video_processing_or_transfer_failed") from None
             debug_logger.log_warning(
                 f"[GWT] watermark removal/upload failed, falling back to proxy URL: {exc}"
             )
+            if rewrite_result_url(url, config.result_storage_config["result_url_rewrite_map"]) != url:
+                return url
             return self.proxy_google_url(url)
 
     async def _remove_video_watermark(

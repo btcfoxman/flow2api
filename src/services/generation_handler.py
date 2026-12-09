@@ -43,6 +43,9 @@ from ..core.account_tiers import (
 )
 from .file_cache import FileCache
 from .watermark_processor import WatermarkProcessor
+from .result_storage import ResultStorage
+from .s3_center import ResultStorageError
+from ..core.result_urls import rewrite_result_url
 
 
 MAX_QUOTA_ACCOUNT_SWITCHES = 2
@@ -1277,7 +1280,8 @@ class GenerationHandler:
             proxy_manager=proxy_manager,
             flow_client=flow_client,
         )
-        self.watermark_processor = WatermarkProcessor()
+        self.result_storage = ResultStorage(db, self.file_cache)
+        self.watermark_processor = WatermarkProcessor(self.result_storage)
         self._background_tasks: Set[asyncio.Task] = set()
 
     def _spawn_background_task(self, coro: Any) -> asyncio.Task:
@@ -1286,6 +1290,17 @@ class GenerationHandler:
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
         return task
+
+    async def _deliver_result(self, url, media_type, response_state):
+        settings = getattr(config, "result_storage_config", {})
+        if not settings.get("result_transfer_enabled") and settings.get("result_url_rewrite_map", "{}").strip() in {"", "{}"}:
+            return url
+        return await self.result_storage.deliver(url, media_type, self._get_base_url(response_state))
+
+    def _result_has_proxy_mapping(self, url):
+        settings = getattr(config, "result_storage_config", {})
+        return (not settings.get("result_transfer_enabled")
+                and rewrite_result_url(url, settings.get("result_url_rewrite_map", "{}")) != url)
 
     def _create_generation_result(self) -> Dict[str, Any]:
         """????????????????"""
@@ -1390,7 +1405,7 @@ class GenerationHandler:
     ) -> bool:
         # A transport/decoder failure is not evidence that an account is bad.
         # In particular an uncertain launch must not disable it or be retried.
-        if isinstance(error_message, AngularProtocolError):
+        if isinstance(error_message, (AngularProtocolError, ResultStorageError)) or str(error_message) == str(ResultStorageError()):
             return False
         text = str(error_message or "").strip()
         lowered = text.lower()
@@ -1618,6 +1633,16 @@ class GenerationHandler:
             )
 
         # 2. 选择Token
+        if getattr(config, "result_storage_config", {}).get("result_transfer_enabled"):
+            try:
+                self.result_storage.ensure_available()
+            except Exception:
+                message = "结果存储配置不完整，暂时无法提交生成任务，请联系管理员。"
+                await self._log_request(token_id=None, operation=request_operation, request_data=request_payload,
+                    response_data={"error": message}, status_code=503, duration=time.time() - start_time,
+                    log_id=request_log_state.get("id"), status_text="failed", progress=100)
+                yield self._create_error_response(message, status_code=503, error_code="result_storage_unavailable")
+                return
         from .model_capabilities import model_transport_error, supports_flow_model, log_capability_rejection
         capability_error = await model_transport_error(self.db, model_config)
         if capability_error:
@@ -1984,7 +2009,11 @@ class GenerationHandler:
                 }
                 else "generation_failed"
             )
-            if isinstance(e, AsyncQueueExpired):
+            if isinstance(e, ResultStorageError):
+                error_msg = str(e)
+                response_status_code = 502
+                error_code = "result_transfer_failed"
+            elif isinstance(e, AsyncQueueExpired):
                 error_msg = QUEUE_TIMEOUT_MESSAGE
                 response_status_code = 408
             elif is_quota_exhausted_error(raw_error_msg):
@@ -2320,6 +2349,7 @@ class GenerationHandler:
                                     yield self._create_stream_chunk(f"缓存 {resolution_name} 图片中...\n")
                                 cached_filename = await self.file_cache.cache_base64_image(encoded_image, resolution_name)
                                 local_url = f"{self._get_base_url(response_state)}/tmp/{cached_filename}"
+                                local_url = await self._deliver_result(local_url, "image", response_state)
                                 response_state["url"] = local_url
                                 response_state["generated_assets"]["upscaled_image"]["local_url"] = local_url
                                 response_state["generated_assets"]["upscaled_image"]["url"] = local_url
@@ -2339,6 +2369,8 @@ class GenerationHandler:
                                     image_trace["upsample_ms"] = int((time.time() - upsample_started_at) * 1000)
                                 return
                             except Exception as e:
+                                if getattr(config, "result_storage_config", {}).get("result_transfer_enabled"):
+                                    raise ResultStorageError("image_transfer_failed") from None
                                 debug_logger.log_error(f"Failed to cache {resolution_name} image: {str(e)}")
                                 response_state["url"] = image_url
                                 response_state["generated_assets"]["upscaled_image"]["local_url"] = None
@@ -2368,6 +2400,8 @@ class GenerationHandler:
                             break  # 空结果不重试
 
                     except Exception as e:
+                        if isinstance(e, ResultStorageError):
+                            raise
                         error_str = str(e)
                         debug_logger.log_error(f"[UPSAMPLE] 放大失败 (尝试 {retry_attempt + 1}/{max_retries}): {error_str}")
                         
@@ -2394,7 +2428,7 @@ class GenerationHandler:
             local_url = image_url
             native_resolution_label = str(model_config.get("image_resolution") or "1k").upper()
             cache_started_at = time.time()
-            if config.cache_enabled:
+            if config.cache_enabled and not self._result_has_proxy_mapping(image_url):
                 await self._update_request_log_progress(
                     request_log_state,
                     token_id=token.id,
@@ -2419,6 +2453,7 @@ class GenerationHandler:
             if image_trace is not None:
                 image_trace["cache_image_ms"] = int((time.time() - cache_started_at) * 1000)
 
+            local_url = await self._deliver_result(local_url, "image", response_state)
             # 返回结果
             # 存储URL用于日志记录
             response_state["url"] = local_url
@@ -3479,7 +3514,7 @@ class GenerationHandler:
                         file_cache=self.file_cache,
                         public_base_url=self._get_base_url(response_state),
                     )
-                    if config.cache_enabled and local_url == original_video_url:
+                    if config.cache_enabled and local_url == original_video_url and not self._result_has_proxy_mapping(local_url):
                         await self._update_request_log_progress(request_log_state, token_id=token.id, status_text="caching_video", progress=92)
                         try:
                             if stream:
@@ -3499,6 +3534,7 @@ class GenerationHandler:
                         if stream:
                             yield self._create_stream_chunk("缓存已关闭,正在返回源链接...\n")
 
+                    local_url = await self._deliver_result(local_url, "video", response_state)
                     # 更新数据库
                     task_id = operation["operation"]["name"]
                     await self._complete_video_task(
@@ -3653,6 +3689,17 @@ class GenerationHandler:
 
             except Exception as e:
                 last_poll_error = e
+                if isinstance(e, ResultStorageError):
+                    # Delivery retries happen in storage; never poll/regenerate or blame the account.
+                    await self._fail_video_task(operations, str(e))
+                    self._mark_generation_failed(generation_result, str(e), status_code=502)
+                    if isinstance(generation_result, dict):
+                        generation_result["account_error_exempt"] = True
+                    await self._finalize_async_video_result_log(request_log_state, token_id=token.id,
+                        response_data={"status": "failed", "error": str(e), "delivery_error": e.reason},
+                        status_code=502, status_text="result_transfer_failed", progress=100)
+                    yield self._create_error_response(str(e), status_code=502, error_code="result_transfer_failed")
+                    return
                 if is_native_session_error(e) or is_upstream_authentication_error(e):
                     # Allow same-account re-sync during the normal polling window;
                     # authentication is not a verdict on this accepted operation.

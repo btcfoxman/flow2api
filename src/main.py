@@ -278,7 +278,7 @@ register_account_login(app, account_login_manager)
 # Static files - serve tmp directory for cached files
 tmp_dir = Path(__file__).parent.parent / "tmp"
 tmp_dir.mkdir(exist_ok=True)
-app.mount("/tmp", MediaStaticFiles(directory=str(tmp_dir)), name="tmp")
+app.mount("/tmp", MediaStaticFiles(directory=str(tmp_dir), result_storage=generation_handler.result_storage), name="tmp")
 
 # HTML routes for frontend
 static_path = Path(__file__).parent.parent / "static"

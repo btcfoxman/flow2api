@@ -2304,6 +2304,8 @@ def _enrich_payload_with_direct_url(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def _build_image_parts_from_uri(uri: str) -> List[Dict[str, Any]]:
+    if config.result_storage_config["result_transfer_enabled"]:
+        return [{"fileData": {"mimeType": _guess_mime_type(uri, "image/png"), "fileUri": uri}}]
     if uri.startswith("data:image"):
         mime_type, _ = _decode_data_url(uri)
         match = DATA_URL_RE.match(uri)
@@ -2671,7 +2673,8 @@ async def get_image_response(
     task = await _ensure_generation_handler().db.get_image_response_task(response_id)
     if not task:
         raise HTTPException(status_code=404, detail=f"Response not found: {response_id}")
-    return JSONResponse(content=_build_responses_image_payload(_image_response_task_from_row(task)))
+    payload = _build_responses_image_payload(_image_response_task_from_row(task))
+    return JSONResponse(content=await _refresh_stored_results(payload))
 
 
 @router.post("/v1/videos")
@@ -2784,9 +2787,22 @@ async def get_video_task(
     if payload is None:
         raise HTTPException(status_code=404, detail=f"Video task not found: {task_id}")
 
+    payload = await _refresh_stored_results(payload)
     if raw_request.url.path.startswith("/api/v3/contents/generations/tasks"):
         return JSONResponse(content=_format_seedance_task_payload(payload))
     return JSONResponse(content=payload)
+
+
+async def _refresh_stored_results(payload):
+    from ..services.result_storage import ResultStorage
+    from ..services.s3_center import ResultStorageError
+    storage = getattr(_ensure_generation_handler(), "result_storage", None)
+    if not isinstance(storage, ResultStorage):
+        return payload
+    try:
+        return await storage.refresh_payload(payload)
+    except ResultStorageError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
 @router.post("/v1beta/models/{model}:generateContent")

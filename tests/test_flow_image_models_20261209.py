@@ -132,6 +132,8 @@ async def test_new_models_cannot_fall_through_to_legacy_http_transport():
 @pytest.mark.asyncio
 async def test_native_2k_handler_never_calls_legacy_upsample():
     handler = GenerationHandler.__new__(GenerationHandler)
+    handler.result_storage = SimpleNamespace(deliver=AsyncMock(side_effect=lambda url, *args: url))
+    handler._get_base_url = lambda *args: "https://api.example"
     handler.flow_client = SimpleNamespace(generate_image=AsyncMock(return_value=({"media": [{"name": "media",
         "image": {"generatedImage": {"fifeUrl": "https://example.invalid/result.png"}}}]}, "session", {})),
         upsample_image=AsyncMock())

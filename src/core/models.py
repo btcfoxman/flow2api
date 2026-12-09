@@ -186,6 +186,13 @@ class WatermarkConfig(BaseModel):
     s3_public_base_url: str = ""
     s3_force_path_style: bool = True
     s3_acl: str = ""
+    result_transfer_enabled: bool = False
+    result_url_rewrite_map: str = "{}"
+    s3_backend: str = "s3"
+    s3_center_api_base: str = ""
+    s3_center_token: str = ""
+    s3_center_bucket: str = "assets"
+    s3_center_prefix: str = "flow2api/results/"
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 

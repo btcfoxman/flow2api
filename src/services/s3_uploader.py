@@ -4,13 +4,15 @@ import hashlib
 import hmac
 import mimetypes
 import os
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Optional
 from urllib.parse import quote, urlparse, urlunparse
 
-from curl_cffi.requests import AsyncSession
+import httpx
+from .s3_center import file_chunks, ResultStorageError
 
 from ..core.config import config
 
@@ -35,33 +37,41 @@ class S3Uploader:
     def ensure_available(self) -> None:
         self._validate_config(self._load_config())
 
-    async def upload_file(self, path: Path, *, content_type: Optional[str] = None) -> str:
+    async def upload_file(self, path: Path, *, content_type: Optional[str] = None, object_key: Optional[str] = None) -> str:
         cfg = self._load_config()
         self._validate_config(cfg)
 
-        key = self._object_key(path, cfg)
-        data = path.read_bytes()
+        key = object_key or self._object_key(path, cfg)
+        def digest():
+            value = hashlib.sha256()
+            with path.open("rb") as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    value.update(chunk)
+            return value.hexdigest()
+        payload_hash = await asyncio.to_thread(digest)
         content_type = content_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         url = self._put_url(cfg, key)
         headers = self._signed_headers(
             cfg=cfg,
             method="PUT",
             url=url,
-            body=data,
+            body=b"",
             content_type=content_type,
+            payload_hash=payload_hash,
         )
 
-        async with AsyncSession() as session:
-            response = await session.put(
-                url,
-                data=data,
-                headers=headers,
-                timeout=300,
-            )
-        if response.status_code >= 300:
-            raise RuntimeError(
-                f"S3 upload failed: HTTP {response.status_code}: {response.text[:300]}"
-            )
+        headers["content-length"] = str(path.stat().st_size)
+        async with httpx.AsyncClient(timeout=300, follow_redirects=False) as session:
+            for attempt in range(3):
+                try:
+                    response = await session.put(url, content=file_chunks(path), headers=headers)
+                except httpx.TransportError:
+                    response = None
+                if response is not None and 200 <= response.status_code < 300:
+                    break
+                if attempt == 2 or (response is not None and response.status_code not in {408, 425, 429} and response.status_code < 500):
+                    raise ResultStorageError("s3_put_failed") from None
+                await asyncio.sleep(attempt + 1)
 
         return self._public_url(cfg, key)
 
@@ -134,12 +144,13 @@ class S3Uploader:
         url: str,
         body: bytes,
         content_type: str,
+        payload_hash: Optional[str] = None,
     ) -> Dict[str, str]:
         parsed = urlparse(url)
         now = datetime.now(timezone.utc)
         amz_date = now.strftime("%Y%m%dT%H%M%SZ")
         date_stamp = now.strftime("%Y%m%d")
-        payload_hash = hashlib.sha256(body).hexdigest()
+        payload_hash = payload_hash or hashlib.sha256(body).hexdigest()
         region = cfg.region or "auto"
 
         headers: Dict[str, str] = {

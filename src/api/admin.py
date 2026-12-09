@@ -662,6 +662,13 @@ class CallLogicConfigRequest(BaseModel):
 
 
 class WatermarkConfigRequest(BaseModel):
+    result_transfer_enabled: Optional[bool] = None
+    result_url_rewrite_map: Optional[str] = None
+    s3_backend: Optional[str] = None
+    s3_center_api_base: Optional[str] = None
+    s3_center_token: Optional[str] = None
+    s3_center_bucket: Optional[str] = None
+    s3_center_prefix: Optional[str] = None
     flow_content_proxy_base: Optional[str] = None
     gwt_video_command: Optional[str] = None
     gwt_video_concurrency: Optional[int] = None
@@ -1986,6 +1993,13 @@ async def get_watermark_config(token: str = Depends(verify_admin_token)):
             "s3_public_base_url": watermark_config.s3_public_base_url or "",
             "s3_force_path_style": watermark_config.s3_force_path_style,
             "s3_acl": watermark_config.s3_acl or "",
+            "result_transfer_enabled": watermark_config.result_transfer_enabled,
+            "result_url_rewrite_map": watermark_config.result_url_rewrite_map,
+            "s3_backend": watermark_config.s3_backend,
+            "s3_center_api_base": watermark_config.s3_center_api_base,
+            "s3_center_token_configured": bool(watermark_config.s3_center_token),
+            "s3_center_bucket": watermark_config.s3_center_bucket,
+            "s3_center_prefix": watermark_config.s3_center_prefix,
         },
     }
 
@@ -1996,59 +2010,42 @@ async def update_watermark_config(
     token: str = Depends(verify_admin_token)
 ):
     """Update watermark and S3 upload configuration."""
-    flow_content_proxy_base = _normalize_admin_url(
-        request.flow_content_proxy_base or "https://file-vercel-fl-go.aiid.edu.kg",
-        "Flow 链接代理域名",
-        required=True,
-    ).rstrip("/")
-    gwt_video_command = (request.gwt_video_command or "").strip() or "/app/bin/gwt-video"
-
+    current = await db.get_watermark_config()
+    values = current.model_dump(exclude={"id", "created_at", "updated_at"})
+    changes = request.model_dump(exclude_none=True)
+    if not changes.get("s3_center_token"):
+        changes.pop("s3_center_token", None)
+    values.update(changes)
+    from ..core.result_urls import normalize_rewrite_map
     try:
-        gwt_video_concurrency = int(request.gwt_video_concurrency or 1)
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="gwt-video 并发数必须为整数")
-    if gwt_video_concurrency < 1 or gwt_video_concurrency > 16:
-        raise HTTPException(status_code=400, detail="gwt-video 并发数必须在 1-16 之间")
-
-    s3_enabled = bool(request.s3_enabled)
-    s3_endpoint = _normalize_admin_url(request.s3_endpoint, "S3 Endpoint")
-    s3_region = (request.s3_region or "auto").strip() or "auto"
-    s3_bucket = (request.s3_bucket or "").strip()
-    s3_access_key = (request.s3_access_key or "").strip()
-    s3_secret_key = request.s3_secret_key or ""
-    s3_prefix = (request.s3_prefix or "").strip()
-    s3_public_base_url = _normalize_admin_url(request.s3_public_base_url, "S3 公开访问域名").rstrip("/")
-    s3_force_path_style = True if request.s3_force_path_style is None else bool(request.s3_force_path_style)
-    s3_acl = (request.s3_acl or "").strip()
-
-    if s3_enabled:
-        missing = [
-            name
-            for name, value in (
-                ("S3 Bucket", s3_bucket),
-                ("S3 Access Key", s3_access_key),
-                ("S3 Secret Key", s3_secret_key),
-            )
-            if not value
-        ]
-        if missing:
-            raise HTTPException(status_code=400, detail=f"启用 S3 时缺少配置：{', '.join(missing)}")
-
-    await db.update_watermark_config(
-        flow_content_proxy_base=flow_content_proxy_base,
-        gwt_video_command=gwt_video_command,
-        gwt_video_concurrency=gwt_video_concurrency,
-        s3_enabled=s3_enabled,
-        s3_endpoint=s3_endpoint,
-        s3_region=s3_region,
-        s3_bucket=s3_bucket,
-        s3_access_key=s3_access_key,
-        s3_secret_key=s3_secret_key,
-        s3_prefix=s3_prefix,
-        s3_public_base_url=s3_public_base_url,
-        s3_force_path_style=s3_force_path_style,
-        s3_acl=s3_acl,
-    )
+        values["result_url_rewrite_map"] = json.dumps(normalize_rewrite_map(values["result_url_rewrite_map"]), ensure_ascii=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    for name in ("flow_content_proxy_base", "s3_endpoint", "s3_public_base_url", "s3_center_api_base"):
+        values[name] = _normalize_admin_url(values[name], name).rstrip("/")
+    if values["s3_center_api_base"]:
+        from urllib.parse import urlsplit
+        parsed = urlsplit(values["s3_center_api_base"])
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise HTTPException(status_code=400, detail="S3 Center API URL must not contain credentials, query or fragment")
+    if not 1 <= values["gwt_video_concurrency"] <= 16:
+        raise HTTPException(status_code=400, detail="gwt-video concurrency must be between 1 and 16")
+    if values["s3_backend"] not in {"s3", "s3_center"}:
+        raise HTTPException(status_code=400, detail="Unsupported storage backend")
+    if any(part in {".", ".."} for part in values["s3_center_prefix"].strip("/").split("/")):
+        raise HTTPException(status_code=400, detail="Invalid S3 Center object prefix")
+    if values["s3_backend"] == "s3_center":
+        required = ("s3_center_api_base", "s3_center_token", "s3_center_bucket")
+        validate = values["result_transfer_enabled"] or values["s3_enabled"]
+    else:
+        required = ("s3_bucket", "s3_access_key", "s3_secret_key")
+        validate = values["result_transfer_enabled"] or values["s3_enabled"]
+        if values["result_transfer_enabled"]:
+            values["s3_enabled"] = True
+    if validate and any(not values[name] for name in required):
+        raise HTTPException(status_code=400, detail="Missing required storage configuration: " +
+                            ", ".join(name for name in required if not values[name]))
+    await db.update_watermark_config(**values)
 
     await db.reload_config_to_memory()
     _sync_runtime_watermark_config()

@@ -539,6 +539,18 @@ class Config:
     def watermark_s3_acl(self) -> str:
         return self._config.get("watermark", {}).get("s3_acl", "")
 
+    @property
+    def result_storage_config(self) -> dict:
+        """Runtime storage settings; environment overrides stay server-side."""
+        import os
+        defaults = {"result_transfer_enabled": False, "result_url_rewrite_map": "{}", "s3_backend": "s3",
+                    "s3_center_api_base": "", "s3_center_token": "",
+                    "s3_center_bucket": "assets", "s3_center_prefix": "flow2api/results/"}
+        current = self._config.get("watermark", {})
+        result = {k: os.getenv("FLOW2API_" + k.upper(), current.get(k, v)) for k, v in defaults.items()}
+        result["result_transfer_enabled"] = str(result["result_transfer_enabled"]).lower() in {"1", "true", "yes", "on"}
+        return result
+
     def set_watermark_config(self, **kwargs):
         """Set watermark and S3 configuration from database."""
         if "watermark" not in self._config:

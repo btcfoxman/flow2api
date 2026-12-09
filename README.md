@@ -556,6 +556,8 @@ curl -X POST "http://localhost:8000/v1/chat/completions" \
 [![Star History Chart](https://api.star-history.com/svg?repos=TheSmallHanCat/flow2api&type=date&legend=top-left)](https://www.star-history.com/#TheSmallHanCat/flow2api&type=date&legend=top-left)
 ## 视频去水印接口
 
+所有生成结果可统一转存至普通 S3 或 S3 Center；不转存时可配置结果链接映射。管理页入口为「系统配置 → 结果处理与存储」，详见[配置、异步链接刷新与失败处理](docs/result-storage.md)。
+
 `POST /v1/videos/remove-watermark` 使用与其他公开接口相同的 API Key 鉴权。接口同步下载 Flow 视频、调用 `gwt-video` 去除水印，并将结果上传到已配置的 S3 存储。
 
 ```bash

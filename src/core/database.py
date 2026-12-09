@@ -285,6 +285,11 @@ class Database:
                 bool(s3_force_path_style),
                 s3_acl,
             ))
+            for name in ("result_transfer_enabled", "result_url_rewrite_map", "s3_backend", "s3_center_api_base",
+                         "s3_center_token", "s3_center_bucket", "s3_center_prefix"):
+                if name in watermark_config:
+                    await db.execute(f"UPDATE watermark_config SET {name}=? WHERE id=1", (watermark_config[name],))
+
 
         # Ensure debug_config has a row
         cursor = await db.execute("SELECT COUNT(*) FROM debug_config")
@@ -473,6 +478,13 @@ class Database:
                         flow_content_proxy_base TEXT DEFAULT 'https://file-vercel-fl-go.aiid.edu.kg',
                         gwt_video_command TEXT DEFAULT '/app/bin/gwt-video',
                         gwt_video_concurrency INTEGER DEFAULT 1,
+                        result_transfer_enabled BOOLEAN DEFAULT 0,
+                        result_url_rewrite_map TEXT DEFAULT '{}',
+                        s3_backend TEXT DEFAULT 's3',
+                        s3_center_api_base TEXT DEFAULT '',
+                        s3_center_token TEXT DEFAULT '',
+                        s3_center_bucket TEXT DEFAULT 'assets',
+                        s3_center_prefix TEXT DEFAULT 'flow2api/results/',
                         s3_enabled BOOLEAN DEFAULT 0,
                         s3_endpoint TEXT DEFAULT '',
                         s3_region TEXT DEFAULT 'auto',
@@ -833,6 +845,13 @@ class Database:
             # Check and add missing columns to watermark_config table
             if await self._table_exists(db, "watermark_config"):
                 watermark_columns_to_add = [
+                    ("result_transfer_enabled", "BOOLEAN DEFAULT 0"),
+                    ("result_url_rewrite_map", "TEXT DEFAULT '{}'"),
+                    ("s3_backend", "TEXT DEFAULT 's3'"),
+                    ("s3_center_api_base", "TEXT DEFAULT ''"),
+                    ("s3_center_token", "TEXT DEFAULT ''"),
+                    ("s3_center_bucket", "TEXT DEFAULT 'assets'"),
+                    ("s3_center_prefix", "TEXT DEFAULT 'flow2api/results/'"),
                     ("flow_content_proxy_base", "TEXT DEFAULT 'https://file-vercel-fl-go.aiid.edu.kg'"),
                     ("gwt_video_command", "TEXT DEFAULT '/app/bin/gwt-video'"),
                     ("gwt_video_concurrency", "INTEGER DEFAULT 1"),
@@ -1105,6 +1124,13 @@ class Database:
                     flow_content_proxy_base TEXT DEFAULT 'https://file-vercel-fl-go.aiid.edu.kg',
                     gwt_video_command TEXT DEFAULT '/app/bin/gwt-video',
                     gwt_video_concurrency INTEGER DEFAULT 1,
+                    result_transfer_enabled BOOLEAN DEFAULT 0,
+                    result_url_rewrite_map TEXT DEFAULT '{}',
+                    s3_backend TEXT DEFAULT 's3',
+                    s3_center_api_base TEXT DEFAULT '',
+                    s3_center_token TEXT DEFAULT '',
+                    s3_center_bucket TEXT DEFAULT 'assets',
+                    s3_center_prefix TEXT DEFAULT 'flow2api/results/',
                     s3_enabled BOOLEAN DEFAULT 0,
                     s3_endpoint TEXT DEFAULT '',
                     s3_region TEXT DEFAULT 'auto',
@@ -3180,21 +3206,8 @@ class Database:
         # Reload watermark/S3 config
         watermark_config = await self.get_watermark_config()
         if watermark_config:
-            config.set_watermark_config(
-                flow_content_proxy_base=watermark_config.flow_content_proxy_base,
-                gwt_video_command=watermark_config.gwt_video_command,
-                gwt_video_concurrency=watermark_config.gwt_video_concurrency,
-                s3_enabled=watermark_config.s3_enabled,
-                s3_endpoint=watermark_config.s3_endpoint,
-                s3_region=watermark_config.s3_region,
-                s3_bucket=watermark_config.s3_bucket,
-                s3_access_key=watermark_config.s3_access_key,
-                s3_secret_key=watermark_config.s3_secret_key,
-                s3_prefix=watermark_config.s3_prefix,
-                s3_public_base_url=watermark_config.s3_public_base_url,
-                s3_force_path_style=watermark_config.s3_force_path_style,
-                s3_acl=watermark_config.s3_acl,
-            )
+            config.set_watermark_config(**watermark_config.model_dump(
+                exclude={"id", "created_at", "updated_at"}))
 
         # Reload generation config
         generation_config = await self.get_generation_config()
@@ -3308,102 +3321,16 @@ class Database:
                 return WatermarkConfig(**dict(row))
             return WatermarkConfig()
 
-    async def update_watermark_config(
-        self,
-        flow_content_proxy_base: str = None,
-        gwt_video_command: str = None,
-        gwt_video_concurrency: int = None,
-        s3_enabled: bool = None,
-        s3_endpoint: str = None,
-        s3_region: str = None,
-        s3_bucket: str = None,
-        s3_access_key: str = None,
-        s3_secret_key: str = None,
-        s3_prefix: str = None,
-        s3_public_base_url: str = None,
-        s3_force_path_style: bool = None,
-        s3_acl: str = None,
-    ):
-        """Update watermark and S3 upload configuration."""
+    async def update_watermark_config(self, **changes):
+        """Update allowlisted fields without erasing omitted storage credentials."""
+        fields = WatermarkConfig.model_fields.keys() - {"id", "created_at", "updated_at"}
+        if changes.keys() - fields:
+            raise ValueError("Unknown watermark/storage setting")
         async with self._connect(write=True) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute("SELECT * FROM watermark_config WHERE id = 1")
-            row = await cursor.fetchone()
-            current = dict(row) if row else {}
-
-            def keep(name: str, value, default):
-                return value if value is not None else current.get(name, default)
-
-            new_flow_content_proxy_base = keep(
-                "flow_content_proxy_base",
-                flow_content_proxy_base,
-                "https://file-vercel-fl-go.aiid.edu.kg",
-            )
-            new_gwt_video_command = keep("gwt_video_command", gwt_video_command, "/app/bin/gwt-video")
-            new_gwt_video_concurrency = keep("gwt_video_concurrency", gwt_video_concurrency, 1)
-            new_s3_enabled = keep("s3_enabled", s3_enabled, False)
-            new_s3_endpoint = keep("s3_endpoint", s3_endpoint, "")
-            new_s3_region = keep("s3_region", s3_region, "auto")
-            new_s3_bucket = keep("s3_bucket", s3_bucket, "")
-            new_s3_access_key = keep("s3_access_key", s3_access_key, "")
-            new_s3_secret_key = keep("s3_secret_key", s3_secret_key, "")
-            new_s3_prefix = keep("s3_prefix", s3_prefix, "flow2api/watermark/")
-            new_s3_public_base_url = keep("s3_public_base_url", s3_public_base_url, "")
-            new_s3_force_path_style = keep("s3_force_path_style", s3_force_path_style, True)
-            new_s3_acl = keep("s3_acl", s3_acl, "")
-
-            try:
-                new_gwt_video_concurrency = max(1, min(16, int(new_gwt_video_concurrency)))
-            except Exception:
-                new_gwt_video_concurrency = 1
-
-            if row:
-                await db.execute("""
-                    UPDATE watermark_config
-                    SET flow_content_proxy_base = ?, gwt_video_command = ?, gwt_video_concurrency = ?,
-                        s3_enabled = ?, s3_endpoint = ?, s3_region = ?, s3_bucket = ?,
-                        s3_access_key = ?, s3_secret_key = ?, s3_prefix = ?, s3_public_base_url = ?,
-                        s3_force_path_style = ?, s3_acl = ?, updated_at = CURRENT_TIMESTAMP
-                    WHERE id = 1
-                """, (
-                    new_flow_content_proxy_base,
-                    new_gwt_video_command,
-                    new_gwt_video_concurrency,
-                    bool(new_s3_enabled),
-                    new_s3_endpoint,
-                    new_s3_region,
-                    new_s3_bucket,
-                    new_s3_access_key,
-                    new_s3_secret_key,
-                    new_s3_prefix,
-                    new_s3_public_base_url,
-                    bool(new_s3_force_path_style),
-                    new_s3_acl,
-                ))
-            else:
-                await db.execute("""
-                    INSERT INTO watermark_config (
-                        id, flow_content_proxy_base, gwt_video_command, gwt_video_concurrency,
-                        s3_enabled, s3_endpoint, s3_region, s3_bucket, s3_access_key, s3_secret_key,
-                        s3_prefix, s3_public_base_url, s3_force_path_style, s3_acl
-                    )
-                    VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    new_flow_content_proxy_base,
-                    new_gwt_video_command,
-                    new_gwt_video_concurrency,
-                    bool(new_s3_enabled),
-                    new_s3_endpoint,
-                    new_s3_region,
-                    new_s3_bucket,
-                    new_s3_access_key,
-                    new_s3_secret_key,
-                    new_s3_prefix,
-                    new_s3_public_base_url,
-                    bool(new_s3_force_path_style),
-                    new_s3_acl,
-                ))
-
+            await db.execute("INSERT OR IGNORE INTO watermark_config (id) VALUES (1)")
+            for name, value in changes.items():
+                if value is not None:
+                    await db.execute(f"UPDATE watermark_config SET {name}=?, updated_at=CURRENT_TIMESTAMP WHERE id=1", (value,))
             await db.commit()
 
     # Debug config operations
