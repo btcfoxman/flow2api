@@ -7,7 +7,8 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from typing import Optional, List, Dict, Any
 from pathlib import Path
-from .config import DEFAULT_YESCAPTCHA_TASK_TYPE, normalize_yescaptcha_task_type
+from .config import (DEFAULT_YESCAPTCHA_TASK_TYPE, normalize_yescaptcha_task_type,
+                     IMAGE_PREPARATION_LIMITS, normalize_image_preparation)
 from .async_queue import QUEUE_TIMEOUT_MESSAGE, QUEUE_SUBMISSION_UNCERTAIN_MESSAGE, normalize_queue_timeout
 from .media_errors import (
     media_generation_failure_reason,
@@ -193,6 +194,11 @@ class Database:
                 max_retries,
                 async_task_queue_capacity,
             ))
+
+            for name in IMAGE_PREPARATION_LIMITS:
+                value = (config_dict or {}).get("generation", {}).get(name)
+                await db.execute(f"UPDATE generation_config SET {name} = ? WHERE id = 1",
+                                 (normalize_image_preparation(name, value),))
 
         # Ensure call_logic_config has a row
         cursor = await db.execute("SELECT COUNT(*) FROM call_logic_config")
@@ -749,6 +755,10 @@ class Database:
                 generation_columns_to_add = [
                     ("max_retries", "INTEGER DEFAULT 3"),
                     ("async_task_queue_capacity", "INTEGER DEFAULT 50"),
+                    ("flow_project_cache_ttl_seconds", "INTEGER DEFAULT 60"),
+                    ("image_upload_concurrency", "INTEGER DEFAULT 2"),
+                    ("image_upload_global_concurrency", "INTEGER DEFAULT 12"),
+                    ("image_upload_cache_ttl_seconds", "INTEGER DEFAULT 300"),
                 ]
 
                 for col_name, col_type in generation_columns_to_add:
@@ -1091,6 +1101,10 @@ class Database:
                     video_timeout INTEGER DEFAULT 1500,
                     max_retries INTEGER DEFAULT 3,
                     async_task_queue_capacity INTEGER DEFAULT 50,
+                    flow_project_cache_ttl_seconds INTEGER DEFAULT 60,
+                    image_upload_concurrency INTEGER DEFAULT 2,
+                    image_upload_global_concurrency INTEGER DEFAULT 12,
+                    image_upload_cache_ttl_seconds INTEGER DEFAULT 300,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
@@ -2906,6 +2920,10 @@ class Database:
         video_timeout: Optional[int] = None,
         max_retries: Optional[int] = None,
         async_task_queue_capacity: Optional[int] = None,
+        flow_project_cache_ttl_seconds: Optional[int] = None,
+        image_upload_concurrency: Optional[int] = None,
+        image_upload_global_concurrency: Optional[int] = None,
+        image_upload_cache_ttl_seconds: Optional[int] = None,
     ):
         """Update generation configuration"""
         async with self._connect(write=True) as db:
@@ -2969,6 +2987,15 @@ class Database:
                     normalized_max_retries,
                     normalized_async_task_queue_capacity,
                 ))
+            preparation = {"flow_project_cache_ttl_seconds": flow_project_cache_ttl_seconds,
+                           "image_upload_concurrency": image_upload_concurrency,
+                           "image_upload_global_concurrency": image_upload_global_concurrency,
+                           "image_upload_cache_ttl_seconds": image_upload_cache_ttl_seconds}
+            for name, value in preparation.items():
+                if value is None:
+                    value = current.get(name)
+                await db.execute(f"UPDATE generation_config SET {name} = ? WHERE id = 1",
+                                 (normalize_image_preparation(name, value),))
             await db.commit()
 
     async def get_call_logic_config(self) -> CallLogicConfig:
@@ -3224,6 +3251,9 @@ class Database:
             config.set_image_timeout(generation_config.image_timeout)
             config.set_video_timeout(generation_config.video_timeout)
             config.set_flow_max_retries(generation_config.max_retries)
+            for name in ("flow_project_cache_ttl_seconds", "image_upload_concurrency",
+                         "image_upload_global_concurrency", "image_upload_cache_ttl_seconds"):
+                config.set_image_preparation(name, getattr(generation_config, name))
             config.set_async_task_queue_capacity(
                 generation_config.async_task_queue_capacity
             )

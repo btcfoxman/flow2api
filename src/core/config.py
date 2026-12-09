@@ -5,6 +5,22 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 
 DEFAULT_YESCAPTCHA_TASK_TYPE = "RecaptchaV3TaskProxylessM1"
+IMAGE_PREPARATION_LIMITS = {
+    "flow_project_cache_ttl_seconds": (60, 0, 60),
+    "image_upload_concurrency": (2, 1, 8),
+    "image_upload_global_concurrency": (12, 1, 64),
+    "image_upload_cache_ttl_seconds": (300, 0, 900),
+}
+
+
+def normalize_image_preparation(name, value):
+    default, minimum, maximum = IMAGE_PREPARATION_LIMITS[name]
+    try:
+        return max(minimum, min(maximum, int(value)))
+    except (ValueError, TypeError):
+        return default
+
+
 YESCAPTCHA_TASK_TYPE_OPTIONS = {
     "RecaptchaV3TaskProxyless": None,
     "RecaptchaV3TaskProxylessM1": None,
@@ -379,6 +395,28 @@ class Config:
     def video_timeout(self) -> int:
         """Get video generation timeout in seconds"""
         return self._config.get("generation", {}).get("video_timeout", 1500)
+
+    def set_image_preparation(self, name: str, value: int):
+        self._config.setdefault("generation", {})[name] = normalize_image_preparation(name, value)
+
+    def _image_preparation(self, name):
+        return normalize_image_preparation(name, self._config.get("generation", {}).get(name))
+
+    @property
+    def flow_project_cache_ttl_seconds(self) -> int:
+        return self._image_preparation("flow_project_cache_ttl_seconds")
+
+    @property
+    def image_upload_concurrency(self) -> int:
+        return self._image_preparation("image_upload_concurrency")
+
+    @property
+    def image_upload_global_concurrency(self) -> int:
+        return self._image_preparation("image_upload_global_concurrency")
+
+    @property
+    def image_upload_cache_ttl_seconds(self) -> int:
+        return self._image_preparation("image_upload_cache_ttl_seconds")
 
     def set_video_timeout(self, timeout: int):
         """Set video generation timeout in seconds"""

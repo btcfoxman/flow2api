@@ -36,7 +36,8 @@ class TokenManager:
         self._periodic_credits_refresh_task: Optional[asyncio.Task] = None
         self.native_sessions = SessionAvailability()
         self._flow_verified = {}
-        self._flow_account_reads: dict[tuple[int, bytes], asyncio.Task] = {}
+        self._flow_project_snapshots = {}
+        self._flow_account_reads: dict[tuple, asyncio.Task] = {}
         self._flow_account_waiters: dict[asyncio.Task, int] = {}
         self._flow_sync_lock = asyncio.Lock()
 
@@ -48,6 +49,9 @@ class TokenManager:
         revision, checked = self._flow_verified.get(token.id, (None, 0))
         return revision == self.native_sessions._revision(token) and time.monotonic() - checked < 60
 
+    def _project_snapshot_identity(self, token):
+        return self.native_sessions._revision(token), str(getattr(token, "email", "") or "").strip().lower()
+
     async def _read_flow_account(self, token):
         """Share only in-flight probes of the same account/credential revision.
 
@@ -55,7 +59,7 @@ class TokenManager:
         last departing caller still cancels and awaits browser work, so timeouts
         and shutdown cannot leave detached probes running.
         """
-        key = (token.id, self.native_sessions._revision(token))
+        key = (token.id, *self._project_snapshot_identity(token))
         task = self._flow_account_reads.get(key)
         if task is None or task.done():
             task = asyncio.create_task(self._read_flow_account_once(token))
@@ -80,14 +84,33 @@ class TokenManager:
         if config.captcha_method != "native_cdp":
             raise ValueError("Flow session accounts require native_cdp")
         service = await BrowserCaptchaService.get_instance(self.db)
-        snapshot = await service.flow_account_snapshot(token.id, token.email)
+        try:
+            snapshot = await service.flow_account_snapshot(token.id, token.email)
+        except BaseException:
+            cached = self._flow_project_snapshots.get(token.id)
+            if cached and cached[0] == self._project_snapshot_identity(token):
+                self._flow_project_snapshots.pop(token.id, None)
+            raise
         current = await self.db.get_token(token.id)
-        if current is None or self.native_sessions._revision(current) != self.native_sessions._revision(token):
+        if current is None or self._project_snapshot_identity(current) != self._project_snapshot_identity(token):
             raise ValueError("Flow credentials changed during verification")
         await self.db.update_token(token.id, credits=snapshot["credits"], user_paygate_tier=snapshot["userPaygateTier"])
         self._flow_verified[token.id] = (self.native_sessions._revision(token), time.monotonic())
         self.native_sessions.verified(token)
+        self._flow_project_snapshots[token.id] = (
+            self._project_snapshot_identity(token), time.monotonic(),
+            [dict(project) for project in snapshot["projects"]],
+        )
         return snapshot
+
+    def _cached_flow_projects(self, token):
+        cached = self._flow_project_snapshots.get(token.id)
+        ttl = config.flow_project_cache_ttl_seconds
+        if (cached and ttl > 0 and cached[0] == self._project_snapshot_identity(token)
+                and time.monotonic() - cached[1] < ttl
+                and self._flow_verification_fresh(token) and self.native_sessions.available(token)):
+            return [dict(project) for project in cached[2]]
+        return None
 
     async def sync_flow_session(self, cookies, proxy_url, *, expected_email="", auto_enable=True):
         """New-site-only sync. Identity is verified before looking up/writing an account."""
@@ -323,6 +346,7 @@ class TokenManager:
         await self.db.delete_token(token_id)
         self.native_sessions.discard(token_id)
         self._flow_verified.pop(token_id, None)
+        self._flow_project_snapshots.pop(token_id, None)
 
         probes = [task for key, task in self._flow_account_reads.items() if key[0] == token_id]
         for task in probes:
@@ -858,21 +882,34 @@ class TokenManager:
                 token = await self.db.get_token(token_id)
                 if not token or not self.uses_flow_session(token):
                     raise ValueError("Flow account changed during project initialization")
-                snapshot = await self._read_flow_account(token)
-                projects = snapshot["projects"]
+                projects = self._cached_flow_projects(token)
+                if projects is None:
+                    snapshot = await self._read_flow_account(token)
+                    projects = snapshot["projects"]
                 if projects:
                     selected = next((p for p in projects if p["project_id"] == token.current_project_id), projects[0])
                 else:
                     # One request, no Labs fallback; list again on a later attempt
                     # to discover a project whose creation response was interrupted.
-                    selected = await self.flow_client.create_flow_project(token_id, self._build_project_name(1))
+                    try:
+                        selected = await self.flow_client.create_flow_project(token_id, self._build_project_name(1))
+                    except BaseException:
+                        # A lost creation receipt requires a fresh list before
+                        # any later attempt; an empty snapshot cannot be reused.
+                        self._flow_project_snapshots.pop(token_id, None)
+                        raise
+                    self._flow_project_snapshots[token_id] = (
+                        self._project_snapshot_identity(token), time.monotonic(), [dict(selected)],
+                    )
                 current = await self.db.get_token(token_id)
-                if current is None or self.native_sessions._revision(current) != self.native_sessions._revision(token):
+                if current is None or self._project_snapshot_identity(current) != self._project_snapshot_identity(token):
                     raise ValueError("Flow credentials changed during project initialization")
                 if not any(p.project_id == selected["project_id"] for p in await self.db.get_projects_by_token(token_id)):
                     await self.db.add_project(Project(project_id=selected["project_id"], token_id=token_id,
                                                        project_name=selected["project_name"]))
-                await self.db.update_token(token_id, current_project_id=selected["project_id"], current_project_name=selected["project_name"])
+                if (current.current_project_id != selected["project_id"]
+                        or current.current_project_name != selected["project_name"]):
+                    await self.db.update_token(token_id, current_project_id=selected["project_id"], current_project_name=selected["project_name"])
                 return selected["project_id"]
         if config.captcha_method == 'native_cdp':
             async with self.flow_client.native_account_proxy_context(token_id):

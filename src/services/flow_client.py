@@ -21,6 +21,8 @@ from ..core.async_queue import AsyncQueueExpired, admit_queued_video_submission
 from ..core.credits import is_quota_exhausted_error, normalize_credits_response
 from ..core.media_errors import is_media_policy_error, is_media_traffic_error
 from .browser_cookie_utils import serialize_cookie_header
+from .image_preparation import ImageUploadCoordinator
+from ..core.session_availability import SessionAvailability
 from .flow_angular import (AngularProtocolError, AngularSubmissionUncertain, AngularRpcRejected, build_video_rpc,
                           use_angular_video, video_operations, build_image_rpc, image_result, FLOW_RPC_URL,
                           build_create_project_rpc, created_project, build_image_upload_rpc, uploaded_image_id,
@@ -85,6 +87,7 @@ class FlowClient:
         self._video_launch_gate_inflight = 0
         self._video_next_launch_at = 0.0
         self._traffic_cooldown_until = 0.0
+        self._image_uploads = ImageUploadCoordinator()
 
         # Default "real browser" headers (macOS Chrome Desktop) to reduce upstream 4xx/5xx instability.
         # These will be applied as defaults (won't override caller-provided headers).
@@ -1457,7 +1460,29 @@ class FlowClient:
             mediaId
         """
         if await self.uses_flow_session(token_id):
-            return await self._upload_flow_image(token_id, project_id, image_bytes)
+            if not isinstance(image_bytes, bytes) or not image_bytes:
+                raise AngularProtocolError("Image upload requires nonempty bytes")
+            token = await self.db.get_token(token_id)
+            if token is None:
+                raise NativeSessionError("flow_browser_account_mismatch", protocol="angular", stage="image_upload")
+            revision = SessionAvailability._revision(token)
+            key = (token_id, revision, str(getattr(token, "email", "") or "").lower(), str(project_id or ""),
+                   hashlib.sha256(image_bytes).digest())
+
+            async def upload():
+                current = await self.db.get_token(token_id)
+                if (current is None or SessionAvailability._revision(current) != revision
+                        or str(getattr(current, "email", "") or "").lower() != key[2]):
+                    raise NativeSessionError("flow_browser_account_mismatch", protocol="angular", stage="image_upload")
+                return await self._upload_flow_image(token_id, project_id, image_bytes)
+
+            media_id = await self._image_uploads.get(key, upload)
+            current = await self.db.get_token(token_id)
+            if (current is None or SessionAvailability._revision(current) != revision
+                    or str(getattr(current, "email", "") or "").lower() != key[2]):
+                self._image_uploads.cache.pop(key, None)
+                raise NativeSessionError("flow_browser_account_mismatch", protocol="angular", stage="image_upload")
+            return media_id
         if st:
             await self.ensure_flow_image_upload_acknowledgement(st, project_id)
 

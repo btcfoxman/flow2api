@@ -5,7 +5,7 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any, Literal
 from types import SimpleNamespace
 import secrets
@@ -655,6 +655,10 @@ class GenerationConfigRequest(BaseModel):
     video_timeout: Optional[int] = None
     max_retries: Optional[int] = None
     async_task_queue_capacity: Optional[int] = None
+    flow_project_cache_ttl_seconds: Optional[int] = Field(None, ge=0, le=60)
+    image_upload_concurrency: Optional[int] = Field(None, ge=1, le=8)
+    image_upload_global_concurrency: Optional[int] = Field(None, ge=1, le=64)
+    image_upload_cache_ttl_seconds: Optional[int] = Field(None, ge=0, le=900)
 
 
 class CallLogicConfigRequest(BaseModel):
@@ -1454,6 +1458,10 @@ async def get_generation_config(token: str = Depends(verify_admin_token)):
             "video_timeout": generation_config.video_timeout,
             "max_retries": generation_config.max_retries,
             "async_task_queue_capacity": generation_config.async_task_queue_capacity,
+            "flow_project_cache_ttl_seconds": generation_config.flow_project_cache_ttl_seconds,
+            "image_upload_concurrency": generation_config.image_upload_concurrency,
+            "image_upload_global_concurrency": generation_config.image_upload_global_concurrency,
+            "image_upload_cache_ttl_seconds": generation_config.image_upload_cache_ttl_seconds,
         },
         "async_task_queue": queue_stats,
     }
@@ -1470,6 +1478,10 @@ async def update_generation_config(
         video_timeout=request.video_timeout,
         max_retries=request.max_retries,
         async_task_queue_capacity=request.async_task_queue_capacity,
+        flow_project_cache_ttl_seconds=request.flow_project_cache_ttl_seconds,
+        image_upload_concurrency=request.image_upload_concurrency,
+        image_upload_global_concurrency=request.image_upload_global_concurrency,
+        image_upload_cache_ttl_seconds=request.image_upload_cache_ttl_seconds,
     )
 
     # 🔥 Hot reload: sync database config to memory
@@ -1862,6 +1874,10 @@ async def update_generation_timeout(
         video_timeout=request.video_timeout,
         max_retries=request.max_retries,
         async_task_queue_capacity=request.async_task_queue_capacity,
+        flow_project_cache_ttl_seconds=request.flow_project_cache_ttl_seconds,
+        image_upload_concurrency=request.image_upload_concurrency,
+        image_upload_global_concurrency=request.image_upload_global_concurrency,
+        image_upload_cache_ttl_seconds=request.image_upload_cache_ttl_seconds,
     )
 
     # 🔥 Hot reload: sync database config to memory

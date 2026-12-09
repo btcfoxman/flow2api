@@ -15,6 +15,7 @@ from ..core.async_queue import (
     can_defer_queued_submission, queued_task_id,
 )
 from .flow_angular import AngularProtocolError, AngularRpcRejected, video_frame_crop
+from .image_preparation import upload_ordered
 from ..core.credits import (
     is_quota_exhausted_error,
     quota_exhausted_message,
@@ -2227,9 +2228,8 @@ class GenerationHandler:
                 if stream:
                     yield self._create_stream_chunk(f"上传 {len(images)} 张参考图片...\n")
 
-                # 支持多图输入
-                for idx, image_bytes in enumerate(images):
-                    media_id = await self.flow_client.upload_image(
+                async def upload_reference(image_bytes):
+                    return await self.flow_client.upload_image(
                         token.at,
                         image_bytes,
                         model_config["aspect_ratio"],
@@ -2237,6 +2237,11 @@ class GenerationHandler:
                         st=token.st,
                         token_id=token.id,
                     )
+                # Legacy browser adapters retain their original serialized flow.
+                upload_concurrency = (config.image_upload_concurrency
+                                      if getattr(token, "auth_mode", "labs") == "flow" else 1)
+                media_ids = await upload_ordered(images, upload_reference, upload_concurrency)
+                for idx, media_id in enumerate(media_ids):
                     image_inputs.append({
                         "name": media_id,
                         "imageInputType": "IMAGE_INPUT_TYPE_REFERENCE"
