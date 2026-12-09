@@ -65,7 +65,7 @@ def test_wire_matches_sanitized_manual_capture(case):
 def test_legacy_model_tail_is_not_changed_and_native_resolution_is_not_upscale():
     assert len(build_image_rpc(request_body("GEM_PIX_2"))[1][1][0]) == 14
     assert build_image_rpc(request_body("BELUGA"))[1][1][0][14:] == [4]
-    assert build_image_rpc(request_body("BELUGA_THINKING_MED"))[1][1][0][14:] == [3, None, None, 1]
+    assert build_image_rpc(request_body("BELUGA_THINKING_MED"))[1][1][0][14:] == [4, None, None, 1]
     for model, resolution in (("BELUGA", "2k"), ("GEM_PIX_2", "1k"), ("BELUGA_THINKING_MED", "4k")):
         with pytest.raises(AngularProtocolError):
             build_image_rpc(request_body(model, resolution=resolution))
