@@ -117,3 +117,47 @@ class FlowImageResponsesQueueTests(unittest.IsolatedAsyncioTestCase):
         task = await self.db.get_image_response_task("resp_interrupted")
         self.assertEqual(task["status"], "failed")
         self.assertIn("automatic resubmission stopped", task["error"])
+
+    async def test_thirty_workers_process_distinct_tasks_and_keep_excess_queued(self):
+        started = set()
+        thirty_started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def generate(model, prompt, images, **kwargs):
+            self.assertNotIn(prompt, started)
+            started.add(prompt)
+            if len(started) == 30:
+                thirty_started.set()
+            await release.wait()
+            return json.dumps({"url": "https://example.test/result.png"})
+
+        for index in range(31):
+            await self.db.enqueue_image_response_task(
+                response_id=f"resp_parallel_{index}", model="nano-banana-3",
+                request_payload=json.dumps({"prompt": str(index), "image_uris": []}),
+                capacity=50,
+            )
+        with patch.dict("os.environ", {"FLOW_IMAGE_RESPONSE_WORKERS": "30"}), \
+             patch.object(routes, "_collect_non_stream_result", side_effect=generate):
+            try:
+                await routes.start_image_response_queue()
+                await asyncio.wait_for(thirty_started.wait(), timeout=15)
+                tasks = [await self.db.get_image_response_task(f"resp_parallel_{index}")
+                         for index in range(31)]
+                self.assertEqual(sum(task["status"] == "in_progress" for task in tasks), 30)
+                self.assertEqual(sum(task["status"] == "queued" for task in tasks), 1)
+                release.set()
+
+                async def wait_for_completion():
+                    while True:
+                        tasks = [await self.db.get_image_response_task(f"resp_parallel_{index}")
+                                 for index in range(31)]
+                        if all(task["status"] == "completed" for task in tasks):
+                            return
+                        await asyncio.sleep(0.02)
+
+                await asyncio.wait_for(wait_for_completion(), timeout=15)
+                self.assertEqual(len(started), 31)
+            finally:
+                release.set()
+                await self._stop_worker()

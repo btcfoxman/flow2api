@@ -143,7 +143,7 @@ jobs:
                 DISPLAY: ":99"
                 ALLOW_DOCKER_HEADED_CAPTCHA: "true"
                 NATIVE_CDP_PROFILE_ROOT: "/app/tmp/native_cdp_profiles"
-                FLOW_IMAGE_RESPONSE_WORKERS: "${FLOW_IMAGE_RESPONSE_WORKERS:-4}"
+                FLOW_IMAGE_RESPONSE_WORKERS: "${FLOW_IMAGE_RESPONSE_WORKERS:-30}"
           YAML
 
           compose=(docker compose -f docker-compose.yml -f docker-compose.pre-headed.yml)

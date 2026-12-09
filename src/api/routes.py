@@ -226,7 +226,7 @@ def _image_response_queue_capacity() -> int:
 
 def _image_response_worker_count() -> int:
     try:
-        return max(1, min(4, int(os.getenv("FLOW_IMAGE_RESPONSE_WORKERS", "1"))))
+        return max(1, min(30, int(os.getenv("FLOW_IMAGE_RESPONSE_WORKERS", "1"))))
     except ValueError:
         return 1
 
