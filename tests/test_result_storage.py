@@ -242,6 +242,21 @@ async def test_watermark_output_forced_upload_with_global_transfer_off(setup_sto
 
 
 @pytest.mark.asyncio
+async def test_processed_video_upload_failure_cannot_fallback_with_transfer_off(setup_storage):
+    storage, center, directory = setup_storage
+    config._config['watermark']['result_transfer_enabled'] = False
+    center.fail_put = True
+    (directory / 'video.mp4').write_bytes(b'original')
+    (directory / 'video.gwt.mp4').write_bytes(b'processed')
+    storage.file_cache.download_and_cache.return_value = 'video.mp4'
+    processor = WatermarkProcessor(storage)
+    with pytest.raises(ResultStorageError):
+        await processor.apply_policy(url='https://flow-content.google/video', watermark=False,
+            file_cache=storage.file_cache, public_base_url='https://api.example')
+    assert center.abort == 1
+
+
+@pytest.mark.asyncio
 async def test_classic_backend_keeps_existing_s3_configuration(setup_storage, monkeypatch):
     storage, center, directory = setup_storage
     config._config['watermark'].update(s3_backend='s3', s3_enabled=True, s3_endpoint='https://s3.example',

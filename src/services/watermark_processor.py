@@ -9,6 +9,7 @@ from ..core.config import config
 from ..core.result_urls import rewrite_result_url
 from ..core.logger import debug_logger
 from .s3_uploader import S3Uploader
+from .s3_center import ResultStorageError
 
 
 FLOW_GOOGLE_ORIGIN = "https://flow-content.google"
@@ -113,8 +114,10 @@ class WatermarkProcessor:
                 public_base_url=public_base_url,
             )
         except Exception as exc:
+            if isinstance(exc, ResultStorageError):
+                # A processed video's mandatory upload must not downgrade to its original.
+                raise
             if self.result_storage and self.result_storage.enabled:
-                from .s3_center import ResultStorageError
                 raise ResultStorageError("video_processing_or_transfer_failed") from None
             debug_logger.log_warning(
                 f"[GWT] watermark removal/upload failed, falling back to proxy URL: {exc}"
