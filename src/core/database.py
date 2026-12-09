@@ -3482,7 +3482,7 @@ class Database:
                 new_native_cdp_idle_ttl = native_cdp_idle_ttl_seconds if native_cdp_idle_ttl_seconds is not None else current.get("native_cdp_idle_ttl_seconds", 600)
                 new_captcha_max_retries = max(1, min(20, int(new_captcha_max_retries)))
                 new_remote_timeout = max(5, int(new_remote_timeout)) if new_remote_timeout is not None else 60
-                new_browser_count = max(1, min(20, int(new_browser_count)))
+                new_browser_count = max(1, min(30 if new_method == "native_cdp" else 20, int(new_browser_count)))
                 new_personal_project_pool_size = max(1, min(50, int(new_personal_project_pool_size)))
                 new_personal_max_tabs = max(1, min(50, int(new_personal_max_tabs)))  # 限制1-50
                 new_personal_fresh_restart_every = max(0, int(new_personal_fresh_restart_every))
@@ -3555,7 +3555,7 @@ class Database:
                 new_native_cdp_idle_ttl = native_cdp_idle_ttl_seconds if native_cdp_idle_ttl_seconds is not None else 600
                 new_captcha_max_retries = max(1, min(20, int(new_captcha_max_retries)))
                 new_remote_timeout = max(5, int(new_remote_timeout))
-                new_browser_count = max(1, min(20, int(new_browser_count)))
+                new_browser_count = max(1, min(30 if new_method == "native_cdp" else 20, int(new_browser_count)))
                 new_personal_project_pool_size = max(1, min(50, int(new_personal_project_pool_size)))
                 new_personal_max_tabs = max(1, min(50, int(new_personal_max_tabs)))
                 new_personal_fresh_restart_every = max(0, int(new_personal_fresh_restart_every))

@@ -2155,7 +2155,7 @@ async def update_captcha_config(
     except Exception:
         return {"success": False, "message": "远程打码超时时间必须是整数秒"}
     try:
-        browser_count = max(1, min(20, int(browser_count or 1)))
+        browser_count = max(1, min(30 if captcha_method == "native_cdp" else 20, int(browser_count or 1)))
     except Exception:
         return {"success": False, "message": "浏览器实例数量必须是整数"}
     try:

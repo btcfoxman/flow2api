@@ -1649,7 +1649,7 @@ class BrowserCaptchaService:
             return cls._instance
 
     def _browser_limit(self) -> int:
-        return max(1, min(20, int(getattr(config, "browser_count", 1) or 1)))
+        return max(1, min(30, int(getattr(config, "browser_count", 1) or 1)))
 
     def _idle_ttl(self) -> int:
         value = getattr(config, "native_cdp_idle_ttl_seconds", DEFAULT_IDLE_TTL_SECONDS)

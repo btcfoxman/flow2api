@@ -66,3 +66,27 @@ async def test_image_queue_reports_waiting_and_running_separately(tmp_path):
         await db.enqueue_image_response_task(response_id=str(i),model='image',request_payload='{}',capacity=100)
     await db.claim_next_image_response_task()
     assert await db.get_image_response_queue_stats()=={'queued':2,'in_progress':1,'active':3}
+
+
+@pytest.mark.asyncio
+async def test_native_browser_pool_retains_thirty_across_database_and_runtime(tmp_path):
+    from src.core.database import Database
+    from src.core.config import Config
+    from src.services.browser_captcha_native_cdp import BrowserCaptchaService
+    db = Database(str(tmp_path/'flow.db'))
+    await db.init_db()
+    await db.update_captcha_config(captcha_method='native_cdp', browser_count=30)
+    assert (await db.get_captcha_config()).browser_count == 30
+    cfg = object.__new__(Config)
+    cfg._config = {'captcha': {'captcha_method': 'native_cdp'}}
+    cfg.set_browser_count(30)
+    assert cfg.browser_count == 30
+    with patch('src.services.browser_captcha_native_cdp.config',cfg):
+        assert BrowserCaptchaService._browser_limit(None) == 30
+    await db.update_captcha_config(browser_count=45)
+    assert (await db.get_captcha_config()).browser_count == 30
+    await db.update_captcha_config(captcha_method='personal', browser_count=30)
+    assert (await db.get_captcha_config()).browser_count == 20
+    cfg._config['captcha']['captcha_method'] = 'personal'
+    cfg.set_browser_count(30)
+    assert cfg.browser_count == 20

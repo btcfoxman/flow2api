@@ -605,7 +605,7 @@ class Config:
         """浏览器打码实例数量，browser/personal 模式共用。"""
         value = self._config.get("captcha", {}).get("browser_count", 1)
         try:
-            return max(1, min(20, int(value)))
+            return max(1, min(30 if self.captcha_method == "native_cdp" else 20, int(value)))
         except Exception:
             return 1
 
@@ -613,7 +613,7 @@ class Config:
         """设置浏览器打码实例数量。"""
         if "captcha" not in self._config:
             self._config["captcha"] = {}
-        self._config["captcha"]["browser_count"] = max(1, min(20, int(value)))
+        self._config["captcha"]["browser_count"] = max(1, min(30 if self.captcha_method == "native_cdp" else 20, int(value)))
 
     @property
     def native_cdp_idle_ttl_seconds(self) -> int:
