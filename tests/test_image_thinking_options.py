@@ -58,7 +58,7 @@ async def test_thirty_concurrent_requests_keep_independent_levels():
 async def test_handler_passes_level_and_native_tier_together():
     handler = GenerationHandler.__new__(GenerationHandler)
     handler.flow_client = SimpleNamespace(
-        generate_image=AsyncMock(return_value=({"media":[{"name":"test","image":{"generatedImage":{"fifeUrl":"https://example.test/result"}}}]}, "batch")),
+        generate_image=AsyncMock(return_value=({"media":[{"name":"test","image":{"generatedImage":{"fifeUrl":"https://example.test/result"}}}]}, "batch", {})),
         upsample_image=AsyncMock())
     handler.db = SimpleNamespace()
     model_config = dict(MODEL_CONFIG["nano-banana-3-square-2k"],thinking_level="high")
