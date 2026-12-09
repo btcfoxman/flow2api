@@ -328,7 +328,9 @@ def _build_model_description(model_config: Dict[str, Any]) -> str:
 
 def _get_openai_model_catalog(*, flow_only: bool = False) -> List[Dict[str, str]]:
     """Collect OpenAI-compatible model list entries."""
-    return [
+    aliases = ([{"id": "omni-flash-1.2", "description": "Omni 1.2 Flash 720p; 4–15s text/reference, 4–10s first/last frames"}]
+               if config.captcha_method == "native_cdp" else [])
+    return aliases + [
         {
             "id": model_id,
             "description": _build_model_description(model_config),
@@ -985,6 +987,11 @@ def _get_request_base_url(request: Request) -> Optional[str]:
 async def _normalize_openai_request(
     request: ChatCompletionRequest,
 ) -> NormalizedGenerationRequest:
+    if request.model == "omni-flash-1.2":
+        payload = request.model_dump(exclude_none=True)
+        if request.messages:
+            payload["content"] = request.messages[-1].content
+        return await _normalize_omni12_create_payload(payload)
     if request.messages:
         (
             prompt,
@@ -1090,7 +1097,33 @@ async def _read_request_payload(raw_request: Request) -> Dict[str, Any]:
     return payload
 
 
+async def _normalize_omni12_create_payload(payload: Dict[str, Any]) -> NormalizedGenerationRequest:
+    from ..core.omni12 import plan_request
+    from ..services.video_probe import probe_video, validate_omni_source
+
+    try:
+        plan = plan_request(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    video_bytes = video_mime_type = video_file_name = None
+    if plan["videos"]:
+        video_bytes, video_mime_type, video_file_name = await _load_video_bytes_from_uri(plan["videos"][0])
+        try:
+            probe = await asyncio.to_thread(probe_video, video_bytes)
+            validate_omni_source(probe["duration"], plan["seconds"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+    images = [await _load_image_bytes_from_uri(uri) for uri in plan["images"]]
+    return NormalizedGenerationRequest(
+        model=plan["model"], prompt=plan["prompt"], images=images,
+        video_bytes=video_bytes, video_mime_type=video_mime_type, video_file_name=video_file_name,
+        aspect_ratio_override=plan["aspect_ratio"], watermark=_coerce_bool(payload.get("watermark"), False),
+    )
+
+
 async def _normalize_video_create_payload(payload: Dict[str, Any]) -> NormalizedGenerationRequest:
+    if payload.get("model") == "omni-flash-1.2":
+        return await _normalize_omni12_create_payload(payload)
     if payload.get("messages") or payload.get("contents"):
         return await _normalize_openai_request(ChatCompletionRequest.model_validate(payload))
 
@@ -1171,6 +1204,8 @@ def _format_seedance_task_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         formatted["content"] = content
     if payload.get("error") is not None:
         formatted["error"] = payload["error"]
+    if payload.get("billing_usage") is not None:
+        formatted["billing_usage"] = payload["billing_usage"]
     return formatted
 
 
@@ -1291,7 +1326,7 @@ def _video_task_validation_error(
             message = "❌ 视频编辑模型需要提供参考视频"
         elif image_count < min_images or (max_images is not None and image_count > max_images):
             message = f"❌ 视频编辑模型需要 {min_images}-{max_images} 张参考图,当前提供了 {image_count} 张"
-        elif normalized.video_bytes:
+        elif normalized.video_bytes and not model_config.get("source_output_seconds"):
             try:
                 _validate_reference_video_duration(normalized.video_bytes)
             except ValueError as exc:

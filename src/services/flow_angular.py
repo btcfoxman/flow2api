@@ -126,13 +126,16 @@ def resolve_video_model(model):
     """Resolve public aliases without expanding beyond the supported catalog."""
     if not isinstance(model, str):
         return None
-    match = re.fullmatch(r"(macaron_cookie_(r2v_(?:[3-9]|10)s|edit_entry))(?:_(360p|720p))?", model)
+    match = re.fullmatch(r"(macaron_cookie_((?:t2v|r2v|i2v)_(?:[3-9]|1[0-5])s|i2v_fl_(?:[3-9]|10)s|edit(?:_entry)?))(?:_(360p|720p))?", model)
     if match:
         base, mode, resolution = match.groups()
-        edit = mode == "edit_entry"
+        family, rpc = ("omni12_edit", "jIps6") if mode.startswith("edit") else (
+            ("omni12_text", "YhhmEf") if mode.startswith("t2v_") else
+            ("omni12_first_last", "nprQif") if mode.startswith("i2v_fl_") else
+            ("omni12_first", "eb1hJf") if mode.startswith("i2v_") else
+            ("omni12_reference", "MZZa6b"))
         return VideoModel(base + ("_360p" if resolution == "360p" else ""),
-                          "omni12_edit" if edit else "omni12_reference",
-                          "jIps6" if edit else "MZZa6b", 4 if resolution == "360p" else 1)
+                          family, rpc, 4 if resolution == "360p" else 1)
     match = re.fullmatch(r"(abra_(?:t2v|r2v)_(?:4|6|8|10)s|abra_edit)(?:_(360p|720p))?", model)
     if match:
         base, resolution = match.groups()
@@ -173,7 +176,7 @@ def use_angular_video(model, *, models=(), families=()):
     spec = resolve_video_model(model)
     if spec is None:
         return False
-    if spec.family in {"omni12_reference", "omni12_edit"}:
+    if spec.family.startswith("omni12_"):
         return True
     if spec.family in VIDEO_FAMILIES and spec.family in families:
         return True
@@ -346,20 +349,21 @@ def video_frame(image):
     return [None, image["mediaId"], None, None, None, [v if v else None for v in values]]
 
 
-_IMAGE_MENTION = re.compile(r"(?<![A-Za-z0-9_@])@(?:图片|图|image)[ \t]*([1-9][0-9]?)(?![A-Za-z0-9_])", re.I)
+_IMAGE_MENTION = re.compile(r"(?<![A-Za-z0-9_@])@(?P<kind>图片|图|image|img|视频|视|video|v)[ \t]*(?P<index>[1-9][0-9]?)(?![A-Za-z0-9_])", re.I)
 
 
-def omni_reference_prompt(prompt, reference_images):
+def omni_reference_prompt(prompt, reference_images, reference_videos=()):
     """Bind explicit image mentions in place, retaining the original attachment order."""
     parts = []
     offset = 0
     for match in _IMAGE_MENTION.finditer(prompt):
-        index = int(match.group(1)) - 1
-        if index >= len(reference_images):
+        index = int(match.group("index")) - 1
+        references = reference_videos if match.group("kind").lower() in {"视频", "视", "video", "v"} else reference_images
+        if index >= len(references):
             continue
         if match.start() > offset:
             parts.append([prompt[offset:match.start()]])
-        parts.append([None, [[reference_images[index]["mediaId"], match.group()]]])
+        parts.append([None, [[references[index]["mediaId"], match.group()]]])
         offset = match.end()
     if offset < len(prompt) or not parts:
         parts.append([prompt[offset:]])
@@ -390,7 +394,7 @@ def build_video_rpc(rest):
     spec = resolve_video_model(request.get("videoModelKey"))
     if spec is None:
         raise AngularProtocolError("Angular model wire shape is not verified")
-    if spec.family in {"abra_t2v", "veo_text"} and any(request.get(key) for key in
+    if spec.family in {"abra_t2v", "veo_text", "omni12_text"} and any(request.get(key) for key in
             ("referenceImages", "videoInput", "startImage", "endImage", "imageInputs")):
         raise AngularProtocolError("Text video RPC does not accept image or video inputs")
     output = request.get("outputSpec")
@@ -445,19 +449,20 @@ def build_video_rpc(rest):
     ids = [None, None, None, None, str(uuid.uuid4()), str(uuid.uuid4())]
     text_input = [None, None, [[[prompt]]]]
     if spec.family in {"omni12_reference", "omni12_edit"}:
-        text_input = omni_reference_prompt(prompt, reference_images)
-    if spec.family in {"abra_t2v", "veo_text"}:
+        video_input = request.get("videoInput")
+        text_input = omni_reference_prompt(prompt, reference_images, [video_input] if video_input else [])
+    if spec.family in {"abra_t2v", "veo_text", "omni12_text"}:
         # YhhmEf / BatchAsyncGenerateVideoText, captured 2026-09-15.
         # Text/model/aspect/metadata are fields 1/2/3/5; no reference slot.
         item = [text_input, spec.model_key, aspect, None, ids]
         output_index = 7
-    elif spec.family == "veo_first":
+    elif spec.family in {"veo_first", "omni12_first"}:
         if refs or request.get("endImage") or request.get("videoInput") or request.get("imageInputs"):
             raise AngularProtocolError("First-frame video RPC accepts one start image only")
         item = [text_input, spec.model_key, aspect, None,
                 video_frame(request.get("startImage")), ids]
         output_index = None
-    elif spec.family in {"omni_first_last", "veo_first_last"}:
+    elif spec.family in {"omni_first_last", "veo_first_last", "omni12_first_last"}:
         if refs or request.get("videoInput") or request.get("imageInputs"):
             raise AngularProtocolError("First/last video RPC does not accept reference inputs")
         # nprQif / BatchAsyncGenerateVideoStartAndEndImage. Unlike Abra
@@ -473,7 +478,8 @@ def build_video_rpc(rest):
                 text_input, spec.model_key, aspect, ids, None, None, None, refs]
         if spec.family == "omni12_edit":
             duration = video.get("sourceDurationNanos")
-            if type(duration) is not int or not 3 * 10**9 <= duration < 11 * 10**9:
+            limit = 11 if "edit_entry" in spec.model_key else 16
+            if type(duration) is not int or not 3 * 10**9 <= duration < limit * 10**9:
                 raise AngularProtocolError("Omni 1.2 edit requires the source video duration")
             seconds, nanos = divmod(duration, 10**9)
             item[0].extend([None, [], [seconds, nanos] if nanos else [seconds]])

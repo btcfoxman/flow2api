@@ -26,6 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       image_tag: ${{ github.sha }}
+      image_digest: ${{ steps.image.outputs.digest }}
+      image_size: ${{ steps.image_info.outputs.size }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,7 +40,7 @@ jobs:
       - name: Verify regression tests before publishing
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb x11vnc fluxbox novnc
+          sudo apt-get install -y --no-install-recommends xvfb x11vnc fluxbox novnc ffmpeg
           python -m pip install -r requirements-test.txt
           timeout 240s python -m pytest -q -vv
 
@@ -53,6 +55,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push
+        id: image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -61,11 +64,19 @@ jobs:
           tags: |
             ${{ env.IMAGE_REF }}:${{ github.sha }}
             ${{ env.IMAGE_REF }}:latest
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           platforms: linux/amd64
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false
           sbom: false
+
+      - name: Inspect published image size on the build runner
+        id: image_info
+        run: |
+          docker pull "${IMAGE_REF}:${GITHUB_SHA}"
+          size="$(docker image inspect "${IMAGE_REF}:${GITHUB_SHA}" --format '{{.Size}}')"
+          echo "size=$size" >> "$GITHUB_OUTPUT"
 
   deploy:
     name: Pull and Start on 192.168.3.5
@@ -78,6 +89,8 @@ jobs:
     env:
       DEPLOY_DIR: /home/btcfoxman/docker/flow2api
       IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
+      IMAGE_DIGEST: ${{ needs.build.outputs.image_digest }}
+      IMAGE_SIZE: ${{ needs.build.outputs.image_size }}
       HTTP_PROXY: "http://127.0.0.1:10809"
       HTTPS_PROXY: "http://127.0.0.1:10809"
       NO_PROXY: "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,.local"
@@ -135,16 +148,9 @@ jobs:
           compose=(docker compose -f docker-compose.yml -f docker-compose.pre-headed.yml)
 
           docker network inspect my-shared-net >/dev/null 2>&1 || docker network create my-shared-net
-          for attempt in $(seq 1 5); do
-            if "${compose[@]}" pull flow2api; then
-              break
-            fi
-            if [ "$attempt" = "5" ]; then
-              echo "docker compose pull flow2api failed after retries" >&2
-              exit 1
-            fi
-            sleep $((attempt * 8))
-          done
+          python3 "$GITHUB_WORKSPACE/tools/pull_verified_image.py" \
+            --image "${IMAGE_REF}:${IMAGE_TAG}" --digest "$IMAGE_DIGEST" \
+            --image-size "$IMAGE_SIZE" --deploy-path "$DEPLOY_DIR"
           # Fail closed if accepted work or a diagnostic login is still active.
           for attempt in $(seq 1 12); do
             if docker exec -i flow2api python - < "$GITHUB_WORKSPACE/tools/check_pre_deploy.py"; then
@@ -156,7 +162,7 @@ jobs:
             fi
             sleep 10
           done
-          "${compose[@]}" up -d --no-deps flow2api
+          "${compose[@]}" up -d --no-build --pull never --no-deps flow2api
 
       - name: Verify container status
         shell: bash

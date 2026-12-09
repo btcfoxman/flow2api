@@ -67,8 +67,8 @@ class AngularModelTests(unittest.TestCase):
                     self.assertEqual(item[3], 1)
                     self.assertEqual(item[11:], [[4]] if rate == 1 else [])
                     self.assertTrue(use_angular_video(name))
-        for name in ("macaron_cookie_r2v_2s", "macaron_cookie_r2v_11s",
-                     "macaron_cookie_r2v_3s_1080p", "macaron_cookie_t2v_3s"):
+        for name in ("macaron_cookie_r2v_2s", "macaron_cookie_r2v_16s",
+                     "macaron_cookie_r2v_3s_1080p", "macaron_cookie_t2v_16s"):
             self.assertIsNone(resolve_video_model(name))
 
     def test_omni12_edit_preserves_source_time_and_project_binding(self):

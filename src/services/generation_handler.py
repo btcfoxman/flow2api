@@ -1092,13 +1092,27 @@ def _apply_veo_3_1_model_updates():
     for resolution, rate in (("360p", 1), ("720p", 3)):
         wire_suffix = "_360p" if resolution == "360p" else ""
         output = "VIDEO_RESOLUTION_" + resolution.upper()
-        for seconds in range(3, 11):
+        for seconds in range(3, 16):
             base = f"macaron_cookie_r2v_{seconds}s"
-            entry = _make_abra_r2v_config(base + wire_suffix, output, seconds * rate)
+            credits = (seconds if seconds <= 10 else 10 + (seconds - 10) * 2) * rate
+            entry = _make_abra_r2v_config(base + wire_suffix, output, credits)
             entry.update(max_images=10, native_video_only=True)
             MODEL_CONFIG[f"{base}_{resolution}"] = entry
             if resolution == "720p":
                 MODEL_CONFIG[base] = dict(entry)
+            for mode in ("t2v", "i2v", "i2v_fl"):
+                if mode == "i2v_fl" and seconds > 10:
+                    continue
+                base = f"macaron_cookie_{mode}_{seconds}s"
+                if mode == "t2v":
+                    entry = _make_abra_t2v_config(base + wire_suffix, output, credits)
+                else:
+                    entry = _make_abra_i2v_config(base + wire_suffix, output_resolution=output,
+                                                first_last=mode == "i2v_fl", credit_cost=credits)
+                entry.update(native_video_only=True)
+                MODEL_CONFIG[f"{base}_{resolution}"] = entry
+                if resolution == "720p":
+                    MODEL_CONFIG[base] = dict(entry)
         base = "macaron_cookie_edit_entry"
         entry = _make_abra_edit_config(base + wire_suffix, output, 10 * rate)
         entry.update(source_credit_rate=rate, native_video_only=True)
@@ -1108,6 +1122,16 @@ def _apply_veo_3_1_model_updates():
 
 
 _apply_veo_3_1_model_updates()
+
+# Public alias resolves to a duration-specific edit configuration. The wire key
+# is chosen for the selected account, and output follows the verified source.
+for _seconds in range(4, 16):
+    _credits = 3 * (_seconds if _seconds <= 10 else 10 + 2 * (_seconds - 10))
+    _entry = _make_abra_edit_config("macaron_cookie_edit", credit_cost=_credits)
+    _entry.update(min_images=0, max_images=5, native_video_only=True,
+                  source_credit_rate=3, source_max_seconds=15,
+                  source_output_seconds=_seconds)
+    MODEL_CONFIG[f"omni12_edit_{_seconds}s"] = _entry
 
 
 def _known_video_model_keys() -> set[str]:
@@ -1222,6 +1246,8 @@ def _validate_reference_video_duration(data: Optional[bytes]) -> Optional[float]
 
 
 def video_credit_reservation(model_config, video_bytes, video_media_id=None):
+    if model_config.get("source_output_seconds"):
+        return model_config.get("credit_cost")
     rate = model_config.get("source_credit_rate")
     if rate and video_bytes and not video_media_id:
         duration = _mp4_duration_seconds(video_bytes)
@@ -1422,6 +1448,8 @@ class GenerationHandler:
     def _resolve_video_model_key_for_tier(self, model_config: Dict[str, Any], user_tier: str) -> tuple[str, Optional[str]]:
         """根据账号层级调整视频模型 key。"""
         model_key = model_config["model_key"]
+        if model_config.get("source_output_seconds") and user_tier == PAYGATE_TIER_NOT_PAID:
+            return "macaron_cookie_edit_entry", None
         allow_tier_upgrade = bool(model_config.get("allow_tier_upgrade", True))
 
         if user_tier == "PAYGATE_TIER_TWO":
@@ -2481,6 +2509,14 @@ class GenerationHandler:
             image_count = len(images) if images else 0
             has_video_input = bool(video_media_id or video_bytes)
             source_duration_ns = None
+            source_fps = 24.0
+            if model_config.get("source_output_seconds"):
+                from .video_probe import probe_video, validate_omni_source
+                if not video_bytes:
+                    raise ValueError("Omni 1.2 public video references require downloadable media")
+                probe = await asyncio.to_thread(probe_video, video_bytes)
+                validate_omni_source(probe["duration"], model_config["source_output_seconds"])
+                source_fps = probe["fps"]
 
             # ========== 验证和处理图片 ==========
 
@@ -2546,7 +2582,7 @@ class GenerationHandler:
             if model_config.get("source_credit_rate") and video_media_id:
                 source_duration_ns = await self.flow_client.get_source_video_duration_ns(
                     token.id, project_id, video_media_id)
-            if source_duration_ns is not None and not 3 * 10**9 <= source_duration_ns < 11 * 10**9:
+            if source_duration_ns is not None and not model_config.get("source_output_seconds") and not 3 * 10**9 <= source_duration_ns < 11 * 10**9:
                 error_msg = "Omni 1.2 Flash 编辑的参考视频时长需为 3–10 秒档"
                 self._mark_generation_failed(generation_result, error_msg, status_code=400)
                 yield self._create_error_response(error_msg, status_code=400)
@@ -2664,7 +2700,8 @@ class GenerationHandler:
             if video_type == "v2v":
                 if not video_media_id and video_bytes:
                     try:
-                        video_duration_seconds = _validate_reference_video_duration(video_bytes)
+                        video_duration_seconds = (probe["duration"] if model_config.get("source_output_seconds")
+                                                  else _validate_reference_video_duration(video_bytes))
                     except ValueError as exc:
                         error_msg = f"❌ {exc}"
                         if stream:
@@ -2719,15 +2756,19 @@ class GenerationHandler:
                         )
                 debug_logger.log_info(f"[V2V] Uploaded {len(reference_images)} reference images, video={str(video_media_id or '')[:12]}...")
                 if model_config.get("source_credit_rate"):
-                    if source_duration_ns is None:
+                    if source_duration_ns is None or model_config.get("source_output_seconds"):
                         source_duration_ns = await self.flow_client.get_source_video_duration_ns(
                             token.id, project_id, video_media_id)
-                    if not 3 * 10**9 <= source_duration_ns < 11 * 10**9:
+                    if model_config.get("source_output_seconds"):
+                        validate_omni_source(source_duration_ns / 10**9, model_config["source_output_seconds"])
+                    elif not 3 * 10**9 <= source_duration_ns < 11 * 10**9:
                         error_msg = "Omni 1.2 Flash 编辑的参考视频时长需为 3–10 秒档"
                         self._mark_generation_failed(generation_result, error_msg, status_code=400)
                         yield self._create_error_response(error_msg, status_code=400)
                         return
-                    video_end_frame_index = source_duration_ns * 24 // 10**9
+                    video_end_frame_index = (round(source_duration_ns * source_fps / 10**9)
+                                             if model_config.get("source_output_seconds")
+                                             else source_duration_ns * 24 // 10**9)
                 if stream:
                     yield self._create_stream_chunk("提交视频生成任务...\n")
 
@@ -2792,7 +2833,7 @@ class GenerationHandler:
                 )
 
             # V2V: 参考图 + 视频生成
-            elif video_type == "v2v" and reference_images and video_media_id:
+            elif video_type == "v2v" and video_media_id and (reference_images or model_config.get("source_output_seconds")):
                 result = await self.flow_client.generate_video_edit_video(
                     at=token.at,
                     project_id=project_id,
@@ -2859,6 +2900,12 @@ class GenerationHandler:
                 return
 
             operation = operations[0]
+            if model_config.get("source_output_seconds"):
+                operation["billing_usage"] = {
+                    "version": 1, "input_video_seconds": source_duration_ns / 10**9,
+                    "input_video_seconds_source": "upstream",
+                }
+                operation["output_seconds"] = model_config["source_output_seconds"]
             task_id = operation["operation"]["name"]
             scene_id = operation.get("sceneId")
 
@@ -3806,6 +3853,11 @@ class GenerationHandler:
                     pass
         if task.result_urls:
             payload["video_url"] = task.result_urls[0]
+        if task.status == "completed" and task.operations:
+            receipt = task.operations[0].get("billing_usage")
+            if isinstance(receipt, dict):
+                payload["billing_usage"] = dict(receipt)
+                payload["seconds"] = str(task.operations[0].get("output_seconds"))
         if task.error_message:
             payload["error"] = {
                 "code": "FAILED",
