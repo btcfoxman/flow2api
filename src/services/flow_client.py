@@ -1934,6 +1934,7 @@ class FlowClient:
         token_image_concurrency: Optional[int] = None,
         progress_callback: Optional[Callable[[str, int], Awaitable[None]]] = None,
         image_resolution: Optional[str] = None,
+        thinking_level: Optional[str] = None,
     ) -> tuple[dict, str, Dict[str, Any]]:
         """生成图片(同步返回)
 
@@ -2053,6 +2054,8 @@ class FlowClient:
             }
             if image_resolution is not None:
                 request_data["imageResolution"] = image_resolution
+            if thinking_level is not None:
+                request_data["thinkingLevel"] = thinking_level
 
             try:
                 result = await self._make_image_generation_request(

@@ -1,3 +1,4 @@
+from ..core.flow_image_models import resolve_image_thinking_level
 """API routes for OpenAI-compatible and Gemini generateContent endpoints."""
 
 from dataclasses import dataclass
@@ -147,6 +148,7 @@ class NormalizedGenerationRequest:
     video_mime_type: Optional[str] = None
     video_file_name: Optional[str] = None
     aspect_ratio_override: Optional[str] = None
+    image_thinking_level: Optional[str] = None
     watermark: bool = False
     image_uris: Optional[List[str]] = None
 
@@ -985,6 +987,13 @@ def _get_request_base_url(request: Request) -> Optional[str]:
     return f"{proto}://{host}"
 
 
+def _image_thinking_level(request, model):
+    try:
+        return resolve_image_thinking_level(request, model)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 async def _normalize_openai_request(
     request: ChatCompletionRequest,
 ) -> NormalizedGenerationRequest:
@@ -1023,6 +1032,7 @@ async def _normalize_openai_request(
             video_mime_type=video_mime_type,
             video_file_name=video_file_name,
             aspect_ratio_override=_video_aspect_override_from_request(request),
+            image_thinking_level=_image_thinking_level(request, request.model),
             watermark=_coerce_bool(getattr(request, "watermark", None), False),
         )
 
@@ -1033,6 +1043,7 @@ async def _normalize_openai_request(
         )
         normalized = await _normalize_gemini_request(request.model, gemini_request)
         normalized.messages = request.messages
+        normalized.image_thinking_level = _image_thinking_level(request, request.model)
         if request.video and not normalized.video_media_id and normalized.video_bytes is None:
             (
                 normalized.video_bytes,
@@ -1076,6 +1087,7 @@ async def _normalize_gemini_request(
         video_mime_type=video_mime_type,
         video_file_name=video_file_name,
         aspect_ratio_override=_video_aspect_override_from_request(request),
+        image_thinking_level=_image_thinking_level(request, str(getattr(request, "model", "") or model)),
         watermark=_coerce_bool(getattr(request, "watermark", None), False),
     )
 
@@ -1221,6 +1233,7 @@ async def _collect_non_stream_result(
     video_file_name: Optional[str] = None,
     aspect_ratio_override: Optional[str] = None,
     watermark: bool = False,
+    image_thinking_level: Optional[str] = None,
 ) -> str:
     handler = _ensure_generation_handler()
     result = None
@@ -1235,6 +1248,7 @@ async def _collect_non_stream_result(
         video_mime_type=video_mime_type,
         video_file_name=video_file_name,
         aspect_ratio_override=aspect_ratio_override,
+        **({"image_thinking_level": image_thinking_level} if image_thinking_level else {}),
         watermark=watermark,
     ):
         result = chunk
@@ -1262,6 +1276,7 @@ async def _collect_async_video_task_result(
         video_mime_type=normalized.video_mime_type,
         video_file_name=normalized.video_file_name,
         aspect_ratio_override=normalized.aspect_ratio_override,
+        **({"image_thinking_level": normalized.image_thinking_level} if normalized.image_thinking_level else {}),
         async_video_task=True,
         watermark=normalized.watermark,
     ):
@@ -1364,6 +1379,7 @@ def _serialize_normalized_generation_request(
         "video_mime_type": normalized.video_mime_type,
         "video_file_name": normalized.video_file_name,
         "aspect_ratio_override": normalized.aspect_ratio_override,
+        "image_thinking_level": normalized.image_thinking_level,
         "watermark": bool(normalized.watermark),
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -1395,6 +1411,7 @@ def _deserialize_normalized_generation_request(
         video_mime_type=payload.get("video_mime_type"),
         video_file_name=payload.get("video_file_name"),
         aspect_ratio_override=payload.get("aspect_ratio_override"),
+        image_thinking_level=payload.get("image_thinking_level"),
         watermark=bool(payload.get("watermark", False)),
     )
 
@@ -2086,6 +2103,7 @@ async def _normalize_responses_image_request(
         images=[],
         image_uris=unique_image_uris,
         aspect_ratio_override=_video_aspect_override_from_request(request),
+        image_thinking_level=_image_thinking_level(request, str(getattr(request, "model", "") or model)),
         watermark=_coerce_bool(getattr(request, "watermark", None), False),
     )
 
@@ -2449,6 +2467,7 @@ async def _iterate_openai_stream(
         video_mime_type=normalized.video_mime_type,
         video_file_name=normalized.video_file_name,
         aspect_ratio_override=normalized.aspect_ratio_override,
+        **({"image_thinking_level": normalized.image_thinking_level} if normalized.image_thinking_level else {}),
         watermark=normalized.watermark,
     ):
         if chunk.startswith("data: "):
@@ -2478,6 +2497,7 @@ async def _iterate_gemini_stream(
         video_mime_type=normalized.video_mime_type,
         video_file_name=normalized.video_file_name,
         aspect_ratio_override=normalized.aspect_ratio_override,
+        **({"image_thinking_level": normalized.image_thinking_level} if normalized.image_thinking_level else {}),
         watermark=normalized.watermark,
     ):
         if chunk.startswith("data: "):
@@ -2616,6 +2636,7 @@ async def create_chat_completion(
                 video_mime_type=normalized.video_mime_type,
                 video_file_name=normalized.video_file_name,
                 aspect_ratio_override=normalized.aspect_ratio_override,
+                **({"image_thinking_level": normalized.image_thinking_level} if normalized.image_thinking_level else {}),
                 watermark=normalized.watermark,
             )
         )
@@ -2833,6 +2854,7 @@ async def generate_content(
                     video_mime_type=normalized.video_mime_type,
                     video_file_name=normalized.video_file_name,
                     aspect_ratio_override=normalized.aspect_ratio_override,
+                    **({"image_thinking_level": normalized.image_thinking_level} if normalized.image_thinking_level else {}),
                     watermark=normalized.watermark,
                 )
             )
