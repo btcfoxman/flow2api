@@ -2192,6 +2192,7 @@ async def _run_async_image_response_task(
                     images,
                     base_url_override=request_payload.get("base_url_override"),
                     aspect_ratio_override=request_payload.get("aspect_ratio_override"),
+                    image_thinking_level=request_payload.get("image_thinking_level"),
                     watermark=bool(request_payload.get("watermark")),
                 )
             )
@@ -2242,6 +2243,7 @@ async def _create_async_image_response_task(
             "prompt": normalized.prompt,
             "image_uris": normalized.image_uris or [],
             "aspect_ratio_override": normalized.aspect_ratio_override,
+            "image_thinking_level": normalized.image_thinking_level,
             "watermark": normalized.watermark,
             "base_url_override": base_url_override,
             "tools": payload.get("tools"),

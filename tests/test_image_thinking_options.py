@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -69,3 +70,32 @@ async def test_handler_passes_level_and_native_tier_together():
     assert chunks
     assert handler.flow_client.generate_image.await_args.kwargs["thinking_level"] == "high"
     assert handler.flow_client.generate_image.await_args.kwargs["image_resolution"] == "2k"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level", ["low", "medium", "high"])
+async def test_imgapi_generation_config_survives_persistent_image_queue(level):
+    # This is the actual wire shape sent by imgs2api, followed by the image
+    # queue's serialization and worker (the video queue uses another format).
+    body = {"model": "nano-banana-3", "input": "test", "generationConfig": {
+        "imageConfig": {"imageSize": "2K", "aspectRatio": "1:1"},
+        "thinkingConfig": {"thinkingLevel": level}}}
+    normalized = await routes._normalize_responses_image_request(body)
+    assert normalized.image_thinking_level == level
+    db = SimpleNamespace(enqueue_image_response_task=AsyncMock(return_value=True),
+                         get_image_response_task=AsyncMock(return_value={}),
+                         finish_image_response_task=AsyncMock())
+    handler = SimpleNamespace(db=db)
+    collect = AsyncMock(return_value=json.dumps({"url": "https://example.test/result.png"}))
+    with patch.object(routes, "_ensure_generation_handler", return_value=handler), \
+         patch.object(routes, "_image_response_task_from_row", return_value={}), \
+         patch.object(routes, "_build_responses_image_payload", return_value={}), \
+         patch.object(routes, "_collect_non_stream_result", collect):
+        await routes._create_async_image_response_task(normalized, body, None)
+        queued = db.enqueue_image_response_task.await_args.kwargs
+        await routes._run_async_image_response_task({
+            "id": queued["response_id"], "model": queued["model"],
+            "request_payload": queued["request_payload"]})
+    assert collect.await_args.kwargs["image_thinking_level"] == level
+    assert collect.await_args.args[0] == "nano-banana-3-square-2k"
+    assert db.finish_image_response_task.await_args.kwargs["status"] == "completed"
