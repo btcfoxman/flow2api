@@ -943,6 +943,9 @@ class FlowClient:
         # 否则在首跳改走媒体代理时，容易触发 reCAPTCHA 校验失败并放大长尾。
         fingerprint = self._request_fingerprint_ctx.get()
         flow_account = await self._flow_submission_account(token_id)
+        image_model = ((json_data.get("requests") or [{}])[0]).get("imageModelName")
+        if image_model in {"BELUGA_THINKING_MED", "HARBOR_SEAL"} and not flow_account:
+            raise NativeSessionError("flow_native_transport_required", protocol="angular", stage="submission_preflight")
         has_fingerprint_context = bool(isinstance(fingerprint, dict) and fingerprint)
         if config.captcha_method == "native_cdp" and has_fingerprint_context and fingerprint.get("native_token_id"):
             from .browser_captcha_native_cdp import BrowserCaptchaService
@@ -1930,6 +1933,7 @@ class FlowClient:
         token_id: Optional[int] = None,
         token_image_concurrency: Optional[int] = None,
         progress_callback: Optional[Callable[[str, int], Awaitable[None]]] = None,
+        image_resolution: Optional[str] = None,
     ) -> tuple[dict, str, Dict[str, Any]]:
         """生成图片(同步返回)
 
@@ -2047,6 +2051,8 @@ class FlowClient:
                 "useNewMedia": True,
                 "requests": [request_data]
             }
+            if image_resolution is not None:
+                request_data["imageResolution"] = image_resolution
 
             try:
                 result = await self._make_image_generation_request(

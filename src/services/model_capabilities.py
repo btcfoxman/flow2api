@@ -19,7 +19,8 @@ def supports_flow_model(model_config):
 
 
 def transport_enabled(model_config):
-    return not model_config.get("native_video_only") or config.captcha_method == "native_cdp"
+    native_only = model_config.get("native_video_only") or model_config.get("native_image_only")
+    return not native_only or config.captcha_method == "native_cdp"
 
 
 async def uses_flow_only_protocol(db):

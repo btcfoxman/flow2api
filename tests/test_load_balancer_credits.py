@@ -58,6 +58,19 @@ class LoadBalancerCreditsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(DEFAULT_MIN_GENERATION_CREDITS, 15)
         self.assertEqual(get_minimum_generation_credits(), 15)
 
+    async def test_nano_banana_uses_flow_session_and_skips_cooled_exit(self):
+        config.set_captcha_method("native_cdp")
+        accounts = [make_token(i, 100) for i in (1, 2, 3)]
+        accounts[1].auth_mode = accounts[2].auth_mode = "flow"
+        manager = FakeTokenManager(accounts)
+        balancer = LoadBalancer(manager)
+        async def proxy_state(token):
+            return {"available": token.id != 2, "cooldown_remaining_seconds": 30}
+        balancer._get_native_video_proxy_state = proxy_state
+        selected = await balancer.select_token(for_image_generation=True, model="nano-banana-3-landscape")
+        self.assertEqual(selected.id, 3)
+        self.assertEqual(manager.ensure_calls, [3])
+
     async def test_refreshed_insufficient_balance_is_not_selected_or_reserved(self):
         config.set_captcha_method("personal")
         for track_pending in (False, True):

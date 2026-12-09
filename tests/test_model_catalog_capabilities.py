@@ -78,7 +78,8 @@ class ModelCatalogCapabilityTests(unittest.IsolatedAsyncioTestCase):
         with patch("src.services.model_capabilities.config", SimpleNamespace(captcha_method="remote")):
             self.assertFalse(await uses_flow_only_protocol(self.db))
             response = await self.client.get("/v1/models")
-            expected = {name for name, cfg in MODEL_CONFIG.items() if not cfg.get("native_video_only")}
+            expected = {name for name, cfg in MODEL_CONFIG.items()
+                        if not cfg.get("native_video_only") and not cfg.get("native_image_only")}
             self.assertEqual({m["id"] for m in response.json()["data"]}, expected)
             error = await model_transport_error(self.db, MODEL_CONFIG["macaron_cookie_r2v_3s_360p"])
             self.assertEqual(error["error"]["status_code"], 501)

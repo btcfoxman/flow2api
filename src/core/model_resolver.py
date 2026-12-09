@@ -14,6 +14,7 @@ Example:
 import re
 from typing import Optional, Dict, Any, Tuple
 from ..core.logger import debug_logger
+from .flow_image_models import FLOW_IMAGE_FAMILIES, FLOW_IMAGE_ASPECTS
 
 # ──────────────────────────────────────────────
 # 简化模型名 → 基础模型名前缀 的映射
@@ -26,6 +27,10 @@ IMAGE_BASE_MODELS = {
     # Imagen 4.0 (IMAGEN_3_5)
     "imagen-4.0-generate-preview": "imagen-4.0-generate-preview",
 }
+for _family, _spec in FLOW_IMAGE_FAMILIES.items():
+    IMAGE_BASE_MODELS[_family] = _family
+    for _size in _spec["sizes"]:
+        IMAGE_BASE_MODELS[f"{_family}-{_size}"] = _family
 
 # ──────────────────────────────────────────────
 # aspectRatio 转换映射
@@ -51,6 +56,9 @@ ASPECT_RATIO_MAP = {
     "PORTRAIT": "portrait",
     "SQUARE": "square",
 }
+for _suffix, (_ratio, _, _) in FLOW_IMAGE_ASPECTS.items():
+    ASPECT_RATIO_MAP[_ratio] = _suffix
+    ASPECT_RATIO_MAP[_suffix] = _suffix
 
 # 每个基础模型支持的 aspectRatio 列表
 # 如果请求的 ratio 不在支持列表中，降级到默认值
@@ -78,6 +86,9 @@ MODEL_SUPPORTED_SIZES = {
     "gemini-3.1-flash-image": ["2k", "4k"],
     "imagen-4.0-generate-preview": [],  # 不支持放大
 }
+for _family, _spec in FLOW_IMAGE_FAMILIES.items():
+    MODEL_SUPPORTED_ASPECTS[_family] = list(_spec["aspects"])
+    MODEL_SUPPORTED_SIZES[_family] = list(_spec["sizes"])
 
 # imageSize 归一化映射
 IMAGE_SIZE_MAP = {
@@ -397,8 +408,12 @@ def _extract_generation_params(request) -> Tuple[Optional[str], Optional[str]]:
             return None
 
         ratio = width / height
+        candidates = ASPECT_RATIO_FLOAT_MAP
+        if str(_read_value(request, "model") or "").startswith("nano-banana-3"):
+            candidates = {suffix: int(values[0].split(":")[0]) / int(values[0].split(":")[1])
+                          for suffix, values in FLOW_IMAGE_ASPECTS.items()}
         best = min(
-            ASPECT_RATIO_FLOAT_MAP.items(),
+            candidates.items(),
             key=lambda item: abs(ratio - item[1]),
         )[0]
         return best
@@ -543,6 +558,17 @@ def resolve_model_name(
         aspect_ratio, image_size = (
             _extract_generation_params(request) if request else (None, None)
         )
+
+        if base in FLOW_IMAGE_FAMILIES:
+            fixed_size = model[len(base) + 1:] if model != base else None
+            if fixed_size:
+                if image_size and image_size != fixed_size:
+                    raise ValueError("Image resolution conflicts with the selected model suffix")
+                image_size = fixed_size
+            if aspect_ratio and aspect_ratio not in MODEL_SUPPORTED_ASPECTS[base]:
+                raise ValueError("Unsupported image aspect ratio for the selected model")
+            if image_size and image_size not in MODEL_SUPPORTED_SIZES[base]:
+                raise ValueError("Unsupported image resolution for the selected model")
 
         # 默认 aspect ratio
         if not aspect_ratio:

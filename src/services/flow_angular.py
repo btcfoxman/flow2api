@@ -10,6 +10,7 @@ import re
 import uuid
 from urllib.parse import quote, urlsplit, parse_qsl
 from .flow_rpc_errors import decode_rpc_status, POLICY_ERRORS, TRAFFIC_ERRORS
+from ..core.flow_image_models import FLOW_IMAGE_ASPECTS
 
 
 class AngularProtocolError(RuntimeError):
@@ -49,7 +50,7 @@ VIDEO_GENERATION_RPC_IDS = frozenset({"YhhmEf", "eb1hJf", "MZZa6b", "jIps6", "np
 GENERATION_RPC_IDS = VIDEO_GENERATION_RPC_IDS | {"ogiZ0b", "SPrCad"}
 MUTATING_RPC_IDS = GENERATION_RPC_IDS | {"jHPbke", "maseQ"}
 RPC_IDS = MUTATING_RPC_IDS | {"jwpduf", "as29s", "ngNC2", "UpteDb", "nzlxg"}
-IMAGE_MODELS = frozenset({"GEM_PIX_2", "NARWHAL", "BELUGA"})
+IMAGE_MODELS = frozenset({"GEM_PIX_2", "NARWHAL", "BELUGA", "BELUGA_THINKING_MED", "HARBOR_SEAL"})
 IMAGE_UPSAMPLE_RESOLUTIONS = {
     "UPSAMPLE_IMAGE_RESOLUTION_2K": 1,
     "UPSAMPLE_IMAGE_RESOLUTION_4K": 2,
@@ -617,7 +618,10 @@ def build_image_rpc(rest):
     if len(requests) != 1 or requests[0].get("imageModelName") not in IMAGE_MODELS:
         raise AngularProtocolError("Flow image model wire shape is not verified")
     request = requests[0]
-    aspect = IMAGE_ASPECT_RATIOS.get(request.get("imageAspectRatio"))
+    model = request["imageModelName"]
+    aspects = ({name: value for _, name, value in FLOW_IMAGE_ASPECTS.values()}
+               if model in {"BELUGA", "BELUGA_THINKING_MED"} else IMAGE_ASPECT_RATIOS)
+    aspect = aspects.get(request.get("imageAspectRatio"))
     if aspect is None:
         raise AngularProtocolError("Unsupported Flow image aspect ratio")
     context = rest.get("clientContext") or {}
@@ -636,6 +640,22 @@ def build_image_rpc(rest):
     ctx = project_context(project,captcha)
     entry = [None,None,refs or None,request.get("seed"),aspect,request["imageModelName"],None,ctx,
              [[["".join(p["text"] for p in parts)]]],None,None,None,str(uuid.uuid4()).upper(),str(uuid.uuid4()).upper()]
+    # Current protobuf fields 15=thinking level, 18=native image resolution.
+    # Do not attach native resolution to legacy models: their 2K/4K uses SPrCad.
+    if model in {"BELUGA", "BELUGA_THINKING_MED"}:
+        default_thinking = "medium" if model == "BELUGA_THINKING_MED" else "high"
+        thinking = {"low": 2, "medium": 3, "high": 4}.get(request.get("thinkingLevel", default_thinking))
+        if thinking is None:
+            raise AngularProtocolError("Unsupported Flow image thinking level")
+        entry.append(thinking)
+    resolution = request.get("imageResolution")
+    if model == "BELUGA_THINKING_MED":
+        resolution_value = {"1k": 1, "2k": 2}.get(str(resolution or "1k").lower())
+        if resolution_value is None:
+            raise AngularProtocolError("Unsupported Flow native image resolution")
+        entry.extend([None, None, resolution_value])
+    elif resolution is not None:
+        raise AngularProtocolError("Legacy Flow image models require a separate upscale operation")
     batch = (rest.get("mediaGenerationContext") or {}).get("batchId") or str(uuid.uuid4()).upper()
     return "ogiZ0b", [None,[entry],1,ctx,[batch]]
 

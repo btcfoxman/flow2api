@@ -169,6 +169,11 @@ h1 { text-align: center; margin-bottom: 8px; font-size: 24px; color: #7c8aff; }
           </select>
         </div>
 
+        <div class="form-group" id="imageResolutionGroup" style="display:none;">
+          <label>图片分辨率</label>
+          <select id="imageResolutionSelect"></select>
+        </div>
+
         <div class="form-group" id="imageUploadGroup" style="display:none;">
           <label>上传图片 <span id="imageLimit" style="color:#666;font-size:12px;"></span></label>
           <div class="image-upload-area" id="imageUploadArea">
@@ -205,6 +210,9 @@ const STATE = { selectedModel: null, modelConfig: null, images: [], video: null,
 <script>
 // Model categories for sidebar
 const MODEL_CATEGORIES = {
+  "Nano Banana 3 图片": { filter: m => m === "nano-banana-3" },
+  "Nano Banana 2.1 图片": { filter: m => m === "nano-banana-2.1" },
+  "Nano Banana 2-lite 图片": { filter: m => m === "nano-banana-2-lite" },
   "Gemini 3.1 Flash 图片": { filter: m => m.startsWith("gemini-3.1-flash-image") },
   "Gemini 3.0 Pro 图片": { filter: m => m.startsWith("gemini-3.0-pro-image") },
   "Imagen 4.0 图片": { filter: m => m.startsWith("imagen-4.0") },
@@ -216,10 +224,13 @@ const MODEL_CATEGORIES = {
   "Omni 1.1 Flash 首帧视频": { filter: m => m.startsWith("abra_i2v_") },
   "Omni 1.1 Flash 首尾帧视频": { filter: m => m.startsWith("omni_flash_i2v_") },
   "Omni 1.1 Flash 视频编辑": { filter: m => m.startsWith("abra_edit") },
-  "视频放大 (Upsample)": { filter: m => m.includes("4k") || m.includes("1080p") },
+  "视频放大 (Upsample)": { filter: m => getModelType(m) === "video" && (m.includes("4k") || m.includes("1080p")) },
 };
 
 const FALLBACK_MODELS = {
+  "nano-banana-3": "Nano Banana 3：文生图／图生图，原生 1K、2K，最多 14 张参考图",
+  "nano-banana-2.1": "Nano Banana 2.1：文生图／图生图，1K；2K／4K 使用放大流程，最多 10 张参考图",
+  "nano-banana-2-lite": "Nano Banana 2-lite：文生图／图生图，1K；2K／4K 使用放大流程，最多 10 张参考图",
   "gemini-3.1-flash-image": "Image generation (alias) - aspects: landscape, portrait, square, four-three, three-four; sizes: 2k, 4k",
   "gemini-3.0-pro-image": "Image generation (alias) - aspects: landscape, portrait, square, four-three, three-four; sizes: 2k, 4k",
   "imagen-4.0-generate-preview": "Image generation (alias) - aspects: landscape, portrait",
@@ -304,6 +315,12 @@ FALLBACK_MODELS.abra_edit_360p = "Omni 1.1 Flash edit - 360p, reference images p
 
 let ALL_MODELS = {};
 
+const NANO_IMAGE_OPTIONS = {
+  "nano-banana-3": {ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9", "5:4", "4:5", "4:1", "1:4", "8:1", "1:8"], sizes: ["1k", "2k"], maxImages: 14},
+  "nano-banana-2.1": {ratios: ["16:9", "9:16", "1:1", "4:3", "3:4"], sizes: ["1k", "2k", "4k"], maxImages: 10},
+  "nano-banana-2-lite": {ratios: ["16:9", "9:16", "1:1", "4:3", "3:4"], sizes: ["1k", "2k", "4k"], maxImages: 10},
+};
+
 function applyFallbackModels(reason) {
   console.warn("使用内置候选模型列表:", reason);
   ALL_MODELS = { ...FALLBACK_MODELS };
@@ -344,7 +361,7 @@ function renderSidebarFallback() {
 }
 
 function getModelType(modelId) {
-  if (modelId.includes("image") || modelId.startsWith("imagen")) return "image";
+  if (modelId.includes("image") || modelId.startsWith("imagen") || modelId.startsWith("nano-banana-")) return "image";
   return "video";
 }
 
@@ -365,7 +382,7 @@ function getModelMeta(modelId) {
   if (isAbraR2V) return { type: "video", supportsImages: true, minImages: 1, maxImages: 7, supportsVideo: false };
   if (isAbraI2V) return { type: "video", supportsImages: true, minImages: 1, maxImages: 1, supportsVideo: false };
   if (isOmniFirstLastI2V) return { type: "video", supportsImages: true, minImages: 2, maxImages: 2, supportsVideo: false };
-  if (isImage) return { type: "image", supportsImages: true, minImages: 0, maxImages: 5 };
+  if (isImage) return { type: "image", supportsImages: true, minImages: 0, maxImages: NANO_IMAGE_OPTIONS[modelId]?.maxImages || 5 };
   if (isI2V) return { type: "video", supportsImages: true, minImages: 1, maxImages: 2, supportsVideo: false };
   if (isR2V) return { type: "video", supportsImages: true, minImages: 0, maxImages: 3, supportsVideo: false };
   return { type: "video", supportsImages: false, minImages: 0, maxImages: 0, supportsVideo: false };
@@ -436,10 +453,14 @@ function selectModel(modelId) {
   // Show/hide image upload
   const uploadGroup = document.getElementById("imageUploadGroup");
   const meta = STATE.modelConfig;
-  document.getElementById("aspectRatioGroup").style.display = meta.type === "video" ? "block" : "none";
+  const imageOptions = NANO_IMAGE_OPTIONS[modelId];
+  document.getElementById("aspectRatioGroup").style.display = meta.type === "video" || imageOptions ? "block" : "none";
+  document.getElementById("aspectRatioSelect").replaceChildren(...(imageOptions?.ratios || ["16:9", "9:16"]).map(value => new Option(value, value)));
+  document.getElementById("imageResolutionGroup").style.display = imageOptions ? "block" : "none";
+  document.getElementById("imageResolutionSelect").replaceChildren(...(imageOptions?.sizes || []).map(value => new Option(value.toUpperCase(), value)));
   if (meta.supportsImages) {
     uploadGroup.style.display = "block";
-    const limitText = meta.type === "image" ? "可选，用于图生图" : `${meta.minImages}-${meta.maxImages}张`;
+    const limitText = meta.type === "image" ? `可选，用于图生图，最多 ${meta.maxImages} 张` : `${meta.minImages}-${meta.maxImages}张`;
     document.getElementById("imageLimit").textContent = `(${limitText})`;
   } else {
     uploadGroup.style.display = "none";
@@ -614,6 +635,11 @@ async function generate() {
   const body = { model: STATE.selectedModel, messages, stream: true };
   if (STATE.modelConfig && STATE.modelConfig.type === "video") {
     body.generationConfig = { aspectRatio: document.getElementById("aspectRatioSelect").value };
+  } else if (NANO_IMAGE_OPTIONS[STATE.selectedModel]) {
+    body.generationConfig = { imageConfig: {
+      aspectRatio: document.getElementById("aspectRatioSelect").value,
+      imageSize: document.getElementById("imageResolutionSelect").value,
+    } };
   }
   if (STATE.video) {
     body.video = STATE.video.dataUrl;

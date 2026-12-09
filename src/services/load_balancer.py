@@ -4,6 +4,7 @@ import random
 from typing import Collection, Optional, Dict
 from ..core.models import Token
 from ..core.config import config
+from ..core.flow_image_models import is_flow_image_model
 from ..core.flow_cookies import has_complete_flow_cookies
 from ..core.native_session_state import local_session_state
 from ..core.generation_errors import NativeSessionError
@@ -365,6 +366,11 @@ class LoadBalancer:
                         filtered_reasons[token.id] = "incomplete Google session; waiting for source synchronization"
                         continue
             sessions = getattr(self.token_manager, "native_sessions", None)
+            if is_flow_image_model(model) and (
+                config.captcha_method != "native_cdp" or getattr(token, "auth_mode", "labs") != "flow"
+            ):
+                filtered_reasons[token.id] = "model requires an authenticated Flow browser session"
+                continue
             if model and config.captcha_method == "native_cdp" and getattr(token, "auth_mode", "labs") == "flow":
                 from .generation_handler import MODEL_CONFIG
                 from .model_capabilities import supports_flow_model
@@ -564,6 +570,7 @@ class LoadBalancer:
             # admission decision, including non-reserving queue probes.
             effective_credits = max(0, normalize_credits(token.credits) - await self._get_pending_credits(token.id))
             if (not token.is_active or token.id in self._login_paused
+                    or (is_flow_image_model(model) and getattr(token, "auth_mode", "labs") != "flow")
                     or not has_minimum_generation_credits(effective_credits, minimum_credits)
                     or (for_video_generation and not token.video_enabled)
                     or (for_image_generation and not token.image_enabled)

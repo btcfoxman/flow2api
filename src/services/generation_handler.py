@@ -9,6 +9,7 @@ from typing import Optional, AsyncGenerator, List, Dict, Any, Set
 from ..core.logger import debug_logger
 from ..core.generation_errors import NativeSessionError, is_native_session_error, is_upstream_authentication_error
 from ..core.config import config
+from ..core.flow_image_models import flow_image_model_configs
 from ..core.async_queue import (
     AsyncQueueDeferred, AsyncQueueExpired, QUEUE_TIMEOUT_MESSAGE,
     can_defer_queued_submission, queued_task_id,
@@ -1123,6 +1124,8 @@ def _apply_veo_3_1_model_updates():
 
 _apply_veo_3_1_model_updates()
 
+MODEL_CONFIG.update(flow_image_model_configs())
+
 # Public alias resolves to a duration-specific edit configuration. The wire key
 # is chosen for the selected account, and output follows the verified source.
 for _seconds in range(4, 16):
@@ -1570,6 +1573,10 @@ class GenerationHandler:
 
         model_config = MODEL_CONFIG[model]
         generation_type = model_config["type"]
+        if generation_type == "image" and model_config.get("max_images") is not None:
+            if len(images or []) > model_config["max_images"]:
+                yield self._create_error_response("参考图片数量超过所选模型上限。", status_code=400)
+                return
         required_credits = video_credit_reservation(model_config, video_bytes, video_media_id)
         if model_config.get("source_credit_rate"):
             model_config = dict(model_config, credit_cost=required_credits)
@@ -2227,6 +2234,8 @@ class GenerationHandler:
                 token_id=token.id,
                 token_image_concurrency=token.image_concurrency,
                 progress_callback=_image_progress_callback,
+                **({"image_resolution": model_config["image_resolution"]}
+                   if model_config.get("image_resolution") else {}),
             )
             if image_trace is not None:
                 image_trace["generate_api_ms"] = int((time.time() - generate_started_at) * 1000)
@@ -2383,6 +2392,7 @@ class GenerationHandler:
                 return
 
             local_url = image_url
+            native_resolution_label = str(model_config.get("image_resolution") or "1k").upper()
             cache_started_at = time.time()
             if config.cache_enabled:
                 await self._update_request_log_progress(
@@ -2392,14 +2402,14 @@ class GenerationHandler:
                     progress=90,
                 )
                 if stream:
-                    yield self._create_stream_chunk("正在缓存 1K 图片文件...\n")
+                    yield self._create_stream_chunk(f"正在缓存 {native_resolution_label} 图片文件...\n")
                 try:
                     cached_filename = await self.file_cache.download_and_cache(image_url, "image")
                     local_url = f"{self._get_base_url(response_state)}/tmp/{cached_filename}"
                     if stream:
-                        yield self._create_stream_chunk("✅ 1K 图片缓存成功,准备返回缓存地址...\n")
+                        yield self._create_stream_chunk(f"✅ {native_resolution_label} 图片缓存成功,准备返回缓存地址...\n")
                 except Exception as e:
-                    debug_logger.log_error(f"Failed to cache 1K image: {str(e)}")
+                    debug_logger.log_error(f"Failed to cache {native_resolution_label} image: {str(e)}")
                     local_url = image_url
                     if stream:
                         cache_error = self._normalize_error_message(e, max_length=120)

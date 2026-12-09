@@ -343,13 +343,11 @@ def _get_openai_model_catalog(*, flow_only: bool = False) -> List[Dict[str, str]
 
 def _get_model_alias_catalog(*, flow_only: bool = False) -> Dict[str, str]:
     aliases = get_base_model_aliases()
-    if not flow_only:
-        return aliases
     result = {}
     for alias, description in aliases.items():
         resolved = resolve_model_name(alias, model_config=MODEL_CONFIG)
         model_config = MODEL_CONFIG.get(resolved)
-        if model_config and supports_flow_model(model_config):
+        if model_config and transport_enabled(model_config) and (not flow_only or supports_flow_model(model_config)):
             result[alias] = description
     return result
 
@@ -965,7 +963,10 @@ async def _extract_prompt_and_images_from_gemini_contents(
 
 
 def _resolve_request_model(model: str, request: Any) -> str:
-    resolved_model = resolve_model_name(model=model, request=request, model_config=MODEL_CONFIG)
+    try:
+        resolved_model = resolve_model_name(model=model, request=request, model_config=MODEL_CONFIG)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     if resolved_model != model:
         debug_logger.log_info(f"[ROUTE] 模型名已转换: {model} → {resolved_model}")
     return resolved_model
@@ -2055,11 +2056,6 @@ async def _normalize_responses_image_request(
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
     unique_image_uris = list(dict.fromkeys(uri for uri in image_uris if uri))
-    if len(unique_image_uris) > IMAGE_RESPONSE_MAX_REFERENCES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"At most {IMAGE_RESPONSE_MAX_REFERENCES} reference images are supported",
-        )
     if any(not uri.startswith(("https://", "http://")) for uri in unique_image_uris):
         raise HTTPException(
             status_code=400,
@@ -2081,6 +2077,9 @@ async def _normalize_responses_image_request(
     }]
     request = ChatCompletionRequest.model_validate(request_payload)
     resolved_model = _resolve_request_model(model, request)
+    max_references = MODEL_CONFIG.get(resolved_model, {}).get("max_images", IMAGE_RESPONSE_MAX_REFERENCES)
+    if len(unique_image_uris) > max_references:
+        raise HTTPException(status_code=400, detail=f"At most {max_references} reference images are supported")
     return NormalizedGenerationRequest(
         model=resolved_model,
         prompt=_sanitize_media_prompt(prompt_text),
