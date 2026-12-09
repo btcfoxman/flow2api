@@ -2688,6 +2688,7 @@ async def create_image_response(
 @router.get("/v1/responses/{response_id:path}")
 async def get_image_response(
     response_id: str,
+    raw_request: Request,
     api_key: str = Depends(verify_api_key_flexible),
 ):
     response_id = unquote(response_id)
@@ -2695,7 +2696,7 @@ async def get_image_response(
     if not task:
         raise HTTPException(status_code=404, detail=f"Response not found: {response_id}")
     payload = _build_responses_image_payload(_image_response_task_from_row(task))
-    return JSONResponse(content=await _refresh_stored_results(payload))
+    return JSONResponse(content=await _refresh_stored_results(payload, "image", _get_request_base_url(raw_request)))
 
 
 @router.post("/v1/videos")
@@ -2808,20 +2809,20 @@ async def get_video_task(
     if payload is None:
         raise HTTPException(status_code=404, detail=f"Video task not found: {task_id}")
 
-    payload = await _refresh_stored_results(payload)
+    payload = await _refresh_stored_results(payload, "video", _get_request_base_url(raw_request))
     if raw_request.url.path.startswith("/api/v3/contents/generations/tasks"):
         return JSONResponse(content=_format_seedance_task_payload(payload))
     return JSONResponse(content=payload)
 
 
-async def _refresh_stored_results(payload):
+async def _refresh_stored_results(payload, media_type="image", public_base_url=""):
     from ..services.result_storage import ResultStorage
     from ..services.s3_center import ResultStorageError
     storage = getattr(_ensure_generation_handler(), "result_storage", None)
     if not isinstance(storage, ResultStorage):
         return payload
     try:
-        return await storage.refresh_payload(payload)
+        return await storage.refresh_payload(payload, media_type, config.cache_base_url or public_base_url or "")
     except ResultStorageError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
 

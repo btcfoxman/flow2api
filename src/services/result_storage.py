@@ -101,6 +101,14 @@ class ResultStorage:
                 (hashlib.sha256(url.encode()).hexdigest(),))).fetchone()
         return row[0] if row else None
 
+    async def _remember_source(self, source_url, stored_url):
+        identity = await self._lookup_url(stored_url)
+        if identity:
+            async with self.db._connect(write=True) as db:
+                await db.execute("INSERT OR REPLACE INTO result_storage_aliases (url_hash,object_id) VALUES (?,?)",
+                    (hashlib.sha256(source_url.encode()).hexdigest(), identity))
+                await db.commit()
+
     async def _fresh(self, record):
         if record.get("url") and (record["backend"] == "s3" or record.get("expires_at", 0) > time.time() + 30):
             return record["url"]
@@ -120,17 +128,22 @@ class ResultStorage:
         async with self._lock(identity):
             return await self._fresh(await self._record(identity))
 
-    async def refresh_payload(self, payload):
+    async def refresh_payload(self, payload, media_type="image", public_base_url=""):
         """Only replace URL fields; do not inspect/alter prompts or arbitrary text."""
         if isinstance(payload, list):
-            return [await self.refresh_payload(value) for value in payload]
+            return [await self.refresh_payload(value, media_type, public_base_url) for value in payload]
         if isinstance(payload, dict):
             result = {}
             for key, value in payload.items():
                 if key in {"url", "result_url", "video_url", "image_url", "fileUri"} and isinstance(value, str):
-                    result[key] = await self.refresh_url(value)
+                    # Historical completed tasks may predate storage. Migrate once on read.
+                    kind = "video" if key == "video_url" else media_type
+                    if await self._lookup_url(value):
+                        result[key] = await self.refresh_url(value)
+                    else:
+                        result[key] = await self.deliver(value, kind, public_base_url)
                 else:
-                    result[key] = await self.refresh_payload(value)
+                    result[key] = await self.refresh_payload(value, media_type, public_base_url)
             return result
         return payload
 
@@ -186,6 +199,11 @@ class ResultStorage:
                     return await self.refresh_url(url)
                 return rewrite_result_url(url, mapping)
             return url
+        # A poll burst for one historical URL should download/upload only once.
+        async with self._lock("source:" + hashlib.sha256(url.encode()).hexdigest()):
+            return await self._deliver_and_remember(url, media_type, public_base_url)
+
+    async def _deliver_and_remember(self, url, media_type, public_base_url):
         try:
             if await self._lookup_url(url):
                 return await self.refresh_url(url)
@@ -204,7 +222,9 @@ class ResultStorage:
             else:
                 filename = await self.file_cache.download_and_cache(url, media_type)
                 path = Path(self.file_cache.cache_dir) / filename
-            return await self.upload_file(path)
+            stored_url = await self.upload_file(path)
+            await self._remember_source(url, stored_url)
+            return stored_url
         except ResultStorageError:
             raise
         except Exception:

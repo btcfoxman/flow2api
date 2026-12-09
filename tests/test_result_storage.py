@@ -257,6 +257,19 @@ async def test_classic_backend_keeps_existing_s3_configuration(setup_storage, mo
 
 
 @pytest.mark.asyncio
+async def test_historical_unstored_task_results_transfer_once_on_concurrent_poll(setup_storage):
+    storage, center, directory = setup_storage
+    (directory / 'old.mp4').write_bytes(b'historical video')
+    storage.file_cache.download_and_cache.return_value = 'old.mp4'
+    original = {'id': 'old-task', 'status': 'completed', 'video_url': 'https://origin.example/old.mp4'}
+    results = await asyncio.gather(*[storage.refresh_payload(original, 'video', 'https://api.example') for _ in range(10)])
+    assert all(result['video_url'].startswith('https://objects.example/') for result in results)
+    assert original['video_url'] == 'https://origin.example/old.mp4'
+    storage.file_cache.download_and_cache.assert_awaited_once_with(original['video_url'], 'video')
+    assert len(center.puts) == 1
+
+
+@pytest.mark.asyncio
 async def test_local_path_traversal_rejected(setup_storage):
     storage, _, _ = setup_storage
     with pytest.raises(ResultStorageError):
