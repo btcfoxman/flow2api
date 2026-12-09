@@ -1521,6 +1521,7 @@ class GenerationHandler:
         _quota_switches_remaining: int = MAX_QUOTA_ACCOUNT_SWITCHES,
         _suppress_start_event: bool = False,
         _request_context: Optional[Dict[str, Any]] = None,
+        image_thinking_level: Optional[str] = None,
     ) -> AsyncGenerator:
         """统一生成入口
 
@@ -1573,6 +1574,12 @@ class GenerationHandler:
 
         model_config = MODEL_CONFIG[model]
         generation_type = model_config["type"]
+        if image_thinking_level is not None:
+            if image_thinking_level not in model_config.get("thinking_levels", ()):
+                yield self._create_error_response("Unsupported image thinking level for this model", status_code=400)
+                return
+            model_config = dict(model_config, thinking_level=image_thinking_level)
+            perf_trace["image_thinking_level"] = image_thinking_level
         if generation_type == "image" and model_config.get("max_images") is not None:
             if len(images or []) > model_config["max_images"]:
                 yield self._create_error_response("参考图片数量超过所选模型上限。", status_code=400)
@@ -2052,6 +2059,7 @@ class GenerationHandler:
                         _quota_switches_remaining=quota_switches_remaining - 1,
                         _suppress_start_event=True,
                         _request_context=request_context,
+                        image_thinking_level=image_thinking_level,
                     ):
                         yield chunk
                     return
@@ -2234,6 +2242,8 @@ class GenerationHandler:
                 token_id=token.id,
                 token_image_concurrency=token.image_concurrency,
                 progress_callback=_image_progress_callback,
+                **({"thinking_level": model_config["thinking_level"]}
+                   if model_config.get("thinking_level") else {}),
                 **({"image_resolution": model_config["image_resolution"]}
                    if model_config.get("image_resolution") else {}),
             )
