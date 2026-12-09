@@ -55,7 +55,7 @@ class DebugLogger:
                    "page_origin", "page_path", "status_code", "rpc_id", "duration_ms",
                    "parse_reason", "response_bytes", "frame_count", "matching_rows",
                    "wire_shape", "wire_status", "code_source", "model",
-                   "grpc_code", "public_error", "reason_conflict"}
+                   "grpc_code", "public_error", "reason_conflict", "timeout_seconds"}
         payload = {key: value for key, value in fields.items() if key in allowed}
         line = json.dumps({"event": event, "timestamp": self._format_timestamp(), **payload}, ensure_ascii=True)
         print(line, flush=True)

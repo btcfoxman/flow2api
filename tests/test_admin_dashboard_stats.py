@@ -39,12 +39,13 @@ class AdminDashboardStatsTests(unittest.IsolatedAsyncioTestCase):
             get_dashboard_stats=AsyncMock(return_value=dashboard_stats),
             get_generation_outcome_stats=AsyncMock(return_value=outcome_stats),
             get_async_task_queue_stats=AsyncMock(return_value=queue_stats),
+            get_image_response_queue_stats=AsyncMock(return_value={"queued": 7, "in_progress": 3, "active": 10}),
             get_generation_config=AsyncMock(
                 return_value=SimpleNamespace(async_task_queue_capacity=75)
             ),
         )
 
-        with patch.object(admin, "db", fake_db):
+        with patch.object(admin, "db", fake_db), patch("src.api.routes._async_task_queue_dispatch_concurrency", return_value=10):
             result = await admin.get_stats(token="admin-session")
 
         self.assertEqual(result["today_successes"], 3)
@@ -57,10 +58,13 @@ class AdminDashboardStatsTests(unittest.IsolatedAsyncioTestCase):
             {
                 **queue_stats,
                 "capacity": 75,
+                "workers": 10,
             },
         )
         self.assertEqual(result["total_tokens"], 8)
         self.assertEqual(result["native_sessions"], {"enabled": 0})
+        self.assertEqual(result["image_task_queue"]["queued"], 7)
+        self.assertEqual(result["image_task_queue"]["in_progress"], 3)
 
 
 if __name__ == "__main__":

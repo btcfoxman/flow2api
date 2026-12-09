@@ -1,5 +1,6 @@
 """Configuration management for Flow2API"""
 import tomli
+import os
 from pathlib import Path
 from typing import Dict, Any, Optional
 
@@ -261,7 +262,7 @@ class Config:
     @property
     def flow_video_launch_soft_limit(self) -> int:
         """视频生成前置发车软并发上限(0 表示关闭软整形，仅使用硬并发)。"""
-        value = self._config.get("flow", {}).get("video_launch_soft_limit", 2)
+        value = os.getenv("FLOW_VIDEO_LAUNCH_SOFT_LIMIT", self._config.get("flow", {}).get("video_launch_soft_limit", 2))
         try:
             return max(0, min(200, int(value)))
         except Exception:

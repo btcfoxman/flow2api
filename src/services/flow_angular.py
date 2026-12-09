@@ -643,7 +643,7 @@ def build_image_rpc(rest):
     # Current protobuf fields 15=thinking level, 18=native image resolution.
     # Do not attach native resolution to legacy models: their 2K/4K uses SPrCad.
     if model in {"BELUGA", "BELUGA_THINKING_MED"}:
-        thinking = {"low": 2, "medium": 3, "high": 4}.get(request.get("thinkingLevel", "high"))
+        thinking = {"low": 2, "medium": 3, "high": 4}.get(request.get("thinkingLevel", "medium"))
         if thinking is None:
             raise AngularProtocolError("Unsupported Flow image thinking level")
         entry.append(thinking)

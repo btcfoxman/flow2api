@@ -44,6 +44,7 @@ def flow_image_model_configs():
                          "native_image_only": True, "max_images": spec["max_images"]}
                 if spec.get("thinking_levels"):
                     entry["thinking_levels"] = spec["thinking_levels"]
+                    entry["thinking_level"] = "medium"
                 if family == "nano-banana-3":
                     entry["image_resolution"] = size
                 elif size != "1k":

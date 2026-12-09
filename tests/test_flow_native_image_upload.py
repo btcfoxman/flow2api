@@ -185,6 +185,11 @@ class NativeImageTransportTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(fields["rpc_id"],"ogiZ0b")
                 self.assertIn("duration_ms",fields)
                 self.assertNotIn("secret",str(fields))
+                if reason in {"rpc_fetch_interrupted", "rpc_fetch_timeout", "rpc_cdp_timeout"}:
+                    self.assertEqual(caught.exception.diagnostics["reason"], reason)
+                    self.assertEqual(caught.exception.diagnostics["rpc_id"], "ogiZ0b")
+                    self.assertGreater(caught.exception.diagnostics["timeout_seconds"], 0)
+                    self.assertEqual(fields["timeout_seconds"], caught.exception.diagnostics["timeout_seconds"])
                 if reason == "rpc_http_rejected":
                     self.assertTrue(is_media_traffic_error(caught.exception))
                     self.assertEqual(media_generation_failure_response("image",caught.exception)[1],429)

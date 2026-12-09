@@ -2164,6 +2164,15 @@ class Database:
             "oldest_created_at": oldest_created_at,
         }
 
+    async def get_image_response_queue_stats(self) -> Dict[str, int]:
+        async with self._connect() as db:
+            rows = await (await db.execute(
+                "SELECT status, COUNT(*) FROM image_response_tasks GROUP BY status"
+            )).fetchall()
+        counts = dict(rows)
+        queued, running = counts.get("queued", 0), counts.get("in_progress", 0)
+        return {"queued": queued, "in_progress": running, "active": queued + running}
+
     async def create_task(self, task: Task) -> int:
         """Create a new task"""
         async with self._connect(write=True) as db:

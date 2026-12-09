@@ -219,9 +219,9 @@ async def stop_async_task_queue() -> None:
 
 def _image_response_queue_capacity() -> int:
     try:
-        return max(1, min(1000, int(os.getenv("FLOW_IMAGE_RESPONSE_QUEUE_CAPACITY", "50"))))
+        return max(1, min(1000, int(os.getenv("FLOW_IMAGE_RESPONSE_QUEUE_CAPACITY", "100"))))
     except ValueError:
-        return 50
+        return 100
 
 
 def _image_response_worker_count() -> int:
@@ -307,7 +307,7 @@ def _async_task_queue_dispatch_concurrency() -> int:
         configured_limit = 1
     if configured_limit <= 0:
         configured_limit = 2
-    return max(1, min(4, configured_limit))
+    return max(1, min(30, configured_limit))
 
 
 def _ensure_generation_handler() -> GenerationHandler:
@@ -1499,7 +1499,7 @@ async def _create_deferred_async_video_task(
 
 async def _run_async_task_queue_workers(worker_count: int) -> None:
     """Run a small dispatcher group while retaining FIFO claim order."""
-    normalized_count = max(1, min(4, int(worker_count or 1)))
+    normalized_count = max(1, min(30, int(worker_count or 1)))
     workers = [
         asyncio.create_task(
             _run_async_task_queue_worker(

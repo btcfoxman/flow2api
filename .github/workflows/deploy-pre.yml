@@ -144,6 +144,8 @@ jobs:
                 ALLOW_DOCKER_HEADED_CAPTCHA: "true"
                 NATIVE_CDP_PROFILE_ROOT: "/app/tmp/native_cdp_profiles"
                 FLOW_IMAGE_RESPONSE_WORKERS: "${FLOW_IMAGE_RESPONSE_WORKERS:-30}"
+                FLOW_IMAGE_RESPONSE_QUEUE_CAPACITY: "${FLOW_IMAGE_RESPONSE_QUEUE_CAPACITY:-100}"
+                FLOW_VIDEO_LAUNCH_SOFT_LIMIT: "${FLOW_VIDEO_LAUNCH_SOFT_LIMIT:-10}"
           YAML
 
           compose=(docker compose -f docker-compose.yml -f docker-compose.pre-headed.yml)

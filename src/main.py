@@ -260,6 +260,8 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+from .services.maintenance import MaintenanceMiddleware
+app.add_middleware(MaintenanceMiddleware)
 
 # CORS middleware
 app.add_middleware(

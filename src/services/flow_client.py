@@ -934,7 +934,7 @@ class FlowClient:
         attempt_trace: Optional[Dict[str, Any]] = None,
         token_id: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """图片生成请求使用更短超时，并在网络超时时快速重试。"""
+        """Keep native image POSTs within the generation timeout; never replay an uncertain POST."""
         request_timeout = config.flow_image_request_timeout
         total_attempts = max(1, config.flow_image_timeout_retry_count + 1)
         retry_delay = config.flow_image_timeout_retry_delay
@@ -951,6 +951,12 @@ class FlowClient:
             from .browser_captcha_native_cdp import BrowserCaptchaService
             service = await BrowserCaptchaService.get_instance(self.db)
             if flow_account:
+                # Native image generation finishes in the same HTTP response.
+                # The legacy 40s transport timeout can abort a paid generation
+                # before its result arrives; use the configured image budget.
+                request_timeout = max(request_timeout, min(1800, max(1, int(config.image_timeout))))
+                if isinstance(attempt_trace, dict):
+                    attempt_trace["timeout_seconds"] = request_timeout
                 rpc_id, payload = build_image_rpc(json_data)
                 project_id = str((json_data.get("clientContext") or {}).get("projectId") or "")
                 response = await service.fetch_json(token_id=int(fingerprint["native_token_id"]), project_id=project_id,

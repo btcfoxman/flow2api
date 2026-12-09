@@ -1404,7 +1404,10 @@ class NativeCdpAccountBrowser:
                                 "rpc_fetch_timeout" if rpc_result.get("timedOut") is True
                                 else "rpc_fetch_interrupted"
                             )
-                            raise AngularSubmissionUncertain("Flow launch result is unconfirmed; automatic resubmission is disabled")
+                            rpc_diagnostics = {"rpc_id": rpc_id, "reason": rpc_failure_reason,
+                                               "timeout_seconds": timeout}
+                            raise AngularSubmissionUncertain("Flow launch result is unconfirmed; automatic resubmission is disabled",
+                                                             diagnostics=rpc_diagnostics)
                         if rpc_status == 401:
                             rpc_failure_reason = "upstream_authentication_rejected"
                             raise NativeSessionError("upstream_authentication_rejected", protocol="angular", stage="upstream_authentication")
@@ -1435,7 +1438,10 @@ class NativeCdpAccountBrowser:
                     except (asyncio.TimeoutError, CdpProtocolError, ConnectionError) as exc:
                         rpc_failure_reason = "rpc_cdp_timeout" if isinstance(exc, asyncio.TimeoutError) else "rpc_cdp_interrupted"
                         if is_submit:
-                            raise AngularSubmissionUncertain("Flow launch result is unconfirmed; automatic resubmission is disabled") from None
+                            rpc_diagnostics = {"rpc_id": rpc_id, "reason": rpc_failure_reason,
+                                               "timeout_seconds": timeout}
+                            raise AngularSubmissionUncertain("Flow launch result is unconfirmed; automatic resubmission is disabled",
+                                                             diagnostics=rpc_diagnostics) from None
                         raise
                 if url == f"https://flow.google.com/upload/v1/flow/upload/video/{quote(str(project_id), safe='')}":
                     uploaded = await self._upload_flow_video(session_id, url, json_data or {}, timeout)
@@ -1519,7 +1525,8 @@ class NativeCdpAccountBrowser:
                     debug_logger.log_runtime_event("native_rpc_failed", token_id=self.token_id,
                         stage="rpc_request", protocol="angular", rpc_id=rpc_id if rpc_id in RPC_IDS else "unsupported",
                         reason=rpc_failure_reason, status_code=rpc_status,
-                        duration_ms=int((time.monotonic() - rpc_started) * 1000), **rpc_diagnostics)
+                        duration_ms=int((time.monotonic() - rpc_started) * 1000),
+                        **{key: value for key, value in rpc_diagnostics.items() if key not in {"rpc_id", "reason"}})
                 if isinstance(exc, NativeSessionError):
                     debug_logger.log_runtime_event("native_preflight_failed", token_id=self.token_id, **exc.diagnostic())
                 if _is_recaptcha_profile_risk_error(exc):

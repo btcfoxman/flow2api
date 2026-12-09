@@ -1628,6 +1628,7 @@ class GenerationHandler:
                 f"✨ {'视频' if generation_type == 'video' else '图片'}生成任务已启动\n",
                 role="assistant"
             )
+        if (stream or generation_type == "image") and not _suppress_start_event and not request_log_state.get("id"):
             request_log_state["id"] = await self._log_request(
                 token_id=None,
                 operation=request_operation,

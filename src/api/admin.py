@@ -1579,15 +1579,21 @@ async def get_stats(token: str = Depends(verify_admin_token)):
         status = _session_metadata(account)["session_status"]
         session_counts[status] = session_counts.get(status, 0) + 1
 
+    from . import routes
+    image_queue = await db.get_image_response_queue_stats()
+
     return {
         **dashboard_stats,
         # Durable terminal outcomes override legacy token usage counters. This
         # excludes accepted/processing async submissions from success totals.
         **outcome_stats,
         "native_sessions": {"enabled": len(enabled_flow), **session_counts},
+        "image_task_queue": {**image_queue, "capacity": routes._image_response_queue_capacity(),
+                             "workers": routes._image_response_worker_count()},
         "async_task_queue": {
             **queue_stats,
             "capacity": queue_capacity,
+            "workers": routes._async_task_queue_dispatch_concurrency(),
         },
     }
 
@@ -1599,6 +1605,29 @@ async def list_admin_tasks(
 ):
     """Task-centric history, including waiting and completed async requests."""
     return await db.list_admin_tasks(limit=max(1, min(limit, 500)))
+
+
+@router.get("/api/admin/maintenance")
+async def maintenance_preview(token: str = Depends(verify_admin_token)):
+    from . import routes
+    from ..services.maintenance import preview
+    return await preview(db, routes._ensure_generation_handler().file_cache.cache_dir)
+
+
+class CleanupRequest(BaseModel):
+    scope: Literal["tasks", "cache", "all"]
+    confirm: bool = False
+
+
+@router.post("/api/admin/maintenance/clear")
+async def maintenance_clear(request: CleanupRequest, token: str = Depends(verify_admin_token)):
+    if not request.confirm:
+        raise HTTPException(400, "请确认清理范围")
+    from . import routes
+    from ..services.maintenance import cleanup
+    from ..core.logger import debug_logger
+    return await cleanup(db, routes._ensure_generation_handler().file_cache.cache_dir,
+                         request.scope, logger=debug_logger)
 
 
 @router.get("/api/admin/tasks/{task_id}")
