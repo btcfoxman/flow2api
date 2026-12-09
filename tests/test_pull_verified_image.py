@@ -506,6 +506,27 @@ def test_no_transfer_route_prints_safe_sample_diagnostics_before_failure(puller,
     assert context.pulls == [] and context.commands == []
 
 
+def test_incomplete_speed_samples_allow_verified_cached_pull(puller, monkeypatch, tmp_path):
+    context = prepare_main(puller, monkeypatch, tmp_path)
+    monkeypatch.setattr(puller, "sample", lambda url, route, headers: {
+        "route": "proxy" if route else "direct", "complete": False,
+        "failure_kind": "deadline", "bytes": 524288, "seconds": 12,
+        "bytes_per_second": 50000})
+    def native(*args, **kwargs):
+        # The native function already validates complete config and RootFS.
+        return {"success": True, "route": "proxy", "image_id": context.config,
+                "info": {"Size": 8388608}, "seconds": 1,
+                "estimated_missing_compressed_bytes": 2048,
+                "verification": "docker_engine_pinned_digest_and_verified_config_rootfs"}
+    monkeypatch.setattr(puller, "native_cached_pull", native)
+    puller.main()
+    assert context.pulls == []
+    assert context.commands[-1] == ["docker", "tag", context.config, context.image]
+    receipt = json.loads((context.root / "last-image-pull.safe.json").read_text())
+    assert receipt["crane_used"] is False
+    assert receipt["archive_proof"]["estimated_missing_compressed_bytes"] == 2048
+
+
 def test_registry_http_status_is_preserved_without_url_or_response_details(puller, monkeypatch):
     def opened(request, **kwargs):
         raise urllib.error.HTTPError(request.full_url, 500, "sensitive-upstream-detail", {}, None)

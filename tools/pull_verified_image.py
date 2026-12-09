@@ -327,7 +327,11 @@ def native_cached_pull(reference,root,manifest,config,revision,cloud_size,sample
     if route and route!=sampled_proxy and metadata_route!=route:return None
     route_name='proxy'if route else'direct'
     sample_row=next((v for v in samples if v['route']==route_name),None)
-    if metadata_route!=route and not(sample_row and sample_row['complete']):return None
+    # A timed sample with a real authenticated response can still establish
+    # reachability for a small cached pull. Docker verifies the complete layer
+    # digests; this never admits an incomplete archive or changes the daemon.
+    if metadata_route!=route and not(sample_row and (
+            sample_row['complete'] or sample_row.get('bytes',0)>=65536)):return None
     try:
         current=json.loads(command(['docker','inspect','flow2api'],stage='docker_cache_container_info'))[0]
         previous=json.loads(command(['docker','image','inspect',current['Image']],stage='docker_cached_rootfs_info'))[0]
@@ -406,9 +410,6 @@ def main():
     layer=max(layers,key=lambda row:row['size'])
     samples=[sample('https://ghcr.io/v2/'+repository+'/blobs/'+layer['digest'],route,authorization)for route in routes]
     ordered=sorted(zip(routes,samples),key=lambda pair:(pair[1]['complete'],pair[1]['bytes_per_second']),reverse=True)
-    if not any(item['complete']for _,item in ordered):
-        print(json.dumps({'stage':'image_transfer_samples','route_samples':samples}),flush=True)
-        raise RuntimeError('image_transfer_routes_unavailable')
     compressed=sum(row['size']for row in manifest['layers'])
     check_disk_budget(root,compressed,args.image_size)
     reference='ghcr.io/'+repository+'@'+image_digest
@@ -419,6 +420,9 @@ def main():
             'verified_expanded_bytes':None,'verified_compressed_layer_bytes':compressed,
             'estimated_missing_compressed_bytes':native['estimated_missing_compressed_bytes']}
     else:
+      if not any(item['complete']for _,item in ordered):
+        print(json.dumps({'stage':'image_transfer_samples','route_samples':samples}),flush=True)
+        raise RuntimeError('image_transfer_routes_unavailable')
       if native:
         ordered.sort(key=lambda pair:('proxy'if pair[0]else'direct')==native['route'])
       with tempfile.TemporaryDirectory(prefix='verified-pull-',dir=root/'.pull-tools')as temporary:
