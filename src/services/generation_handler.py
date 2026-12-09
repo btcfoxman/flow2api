@@ -1448,8 +1448,6 @@ class GenerationHandler:
     def _resolve_video_model_key_for_tier(self, model_config: Dict[str, Any], user_tier: str) -> tuple[str, Optional[str]]:
         """根据账号层级调整视频模型 key。"""
         model_key = model_config["model_key"]
-        if model_config.get("source_output_seconds") and user_tier == PAYGATE_TIER_NOT_PAID:
-            return "macaron_cookie_edit_entry", None
         allow_tier_upgrade = bool(model_config.get("allow_tier_upgrade", True))
 
         if user_tier == "PAYGATE_TIER_TWO":
@@ -2769,6 +2767,11 @@ class GenerationHandler:
                     video_end_frame_index = (round(source_duration_ns * source_fps / 10**9)
                                              if model_config.get("source_output_seconds")
                                              else source_duration_ns * 24 // 10**9)
+                    if isinstance(video_trace, dict):
+                        video_trace["input_video_end_frame_index"] = video_end_frame_index
+                        video_trace["input_video_duration_seconds"] = round(source_duration_ns / 10**9, 3)
+                        if model_config.get("source_output_seconds"):
+                            video_trace["input_video_fps"] = source_fps
                 if stream:
                     yield self._create_stream_chunk("提交视频生成任务...\n")
 

@@ -22,9 +22,13 @@ Output is 720p, 16:9 or 9:16, 4–15 integer seconds. First/last frames support
 11–15 seconds require a paid account. No automatic substitution of retired
 Abra models is performed.
 
-The browser's reference-video option uses `macaron_cookie_edit` for paid
-accounts (`macaron_cookie_edit_entry` for free accounts), and uses only one
+The verified browser reference-video option uses `macaron_cookie_edit` for paid
+accounts and uses only one
 source video. Output duration follows the source; the service does not trim it.
+The public source-video mode selects paid accounts only: the free
+`macaron_cookie_edit_entry` is present in the catalog but has not passed
+acceptance. A free-account API submission reached an upstream terminal failure
+(`wire_status: 4`); this does not establish its underlying failure reason.
 `ffprobe` checks actual media duration and frame rate. Upstream media metadata
 is checked again after upload, bound to the selected account/project/media.
 An integer duration may differ by at most 0.15s for a container tail.
@@ -36,8 +40,9 @@ Completed task responses include server-produced billing facts:
 ```
 
 Caller estimates are not used as final usage. The external tariff is configured
-in new-api: `(requested output seconds + verified input video seconds) × 0.1 CNY`.
-For a 5s request with the observed 5.1s source, this is 1.01 CNY. Pure text/image
+in new-api: `(requested output seconds + verified input video seconds) × 0.1`,
+using the deployment's configured billing units. For a 5s request with the
+observed 5.1s source, this is 1.01. Pure text/image
 generation has no input-video charge.
 
 ## Sanitized browser evidence, 2026-12-09
@@ -53,3 +58,14 @@ generation has no input-video charge.
 No account credentials, original prompts, source assets or signed media URLs
 are included in this evidence. Browser success is separate from API deployment
 acceptance, which must be verified after deployment.
+
+## Deployed service verification, 2026-12-09
+
+Flow2API revision `b5debe0d62b255d2823a20971ce9f6487a48c2ab` completed a
+4-second text-only API task, `flow2api-submit-a142931e2f2b4cb0b57a2321bcd12df0`.
+The downloaded result was verified with `ffprobe`: 1280 x 720, 24 fps,
+4.032 seconds, with an audio stream. The completed task was persisted in
+the task table after leaving the asynchronous queue.
+
+This direct-service check does not establish new-api billing settlement;
+the full new-api/LiteLLM route requires its own post-deployment acceptance.

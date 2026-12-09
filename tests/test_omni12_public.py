@@ -86,8 +86,9 @@ def test_source_video_wire_duration_and_mentions():
 def test_duration_tiers_and_credit_reservation():
     for seconds in range(4, 16):
         key = f"omni12_edit_{seconds}s"
-        assert supports_model_for_tier(key, "PAYGATE_TIER_NOT_PAID") == (seconds <= 10)
+        assert not supports_model_for_tier(key, "PAYGATE_TIER_NOT_PAID")
         assert supports_model_for_tier(key, "PAYGATE_TIER_ONE")
+        assert supports_model_for_tier(f"macaron_cookie_t2v_{seconds}s", "PAYGATE_TIER_NOT_PAID") == (seconds <= 10)
     assert MODEL_CONFIG["macaron_cookie_t2v_15s"]["credit_cost"] == 60
 
 

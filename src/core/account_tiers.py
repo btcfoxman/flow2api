@@ -43,6 +43,11 @@ def get_required_paygate_tier_for_model(model_name: Optional[str]) -> str:
     if not normalized:
         return PAYGATE_TIER_NOT_PAID
 
+    # The public source-video protocol is verified on macaron_cookie_edit.
+    # The free edit_entry catalog entry has not passed browser/API acceptance.
+    if re.fullmatch(r"omni12_edit_(?:[4-9]|1[0-5])s", normalized):
+        return PAYGATE_TIER_ONE
+
     if re.fullmatch(r"(?:macaron_cookie_(?:t2v|r2v|i2v)|omni12_edit)_1[1-5]s(?:_360p|_720p)?", normalized):
         return PAYGATE_TIER_ONE
 
