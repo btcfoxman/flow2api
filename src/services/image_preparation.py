@@ -42,11 +42,23 @@ class ImageUploadCoordinator:
         self.accounts = {}
         self.condition = asyncio.Condition()
 
+    @property
+    def global_limit(self):
+        return config.image_upload_global_concurrency
+
+    @property
+    def account_limit(self):
+        return config.image_upload_concurrency
+
+    @property
+    def cache_ttl(self):
+        return config.image_upload_cache_ttl_seconds
+
     @asynccontextmanager
     async def slot(self, account_id):
         async with self.condition:
-            while (self.active >= config.image_upload_global_concurrency
-                   or self.accounts.get(account_id, 0) >= config.image_upload_concurrency):
+            while (self.active >= self.global_limit
+                   or self.accounts.get(account_id, 0) >= self.account_limit):
                 try:
                     await asyncio.wait_for(self.condition.wait(), 0.5)
                 except asyncio.TimeoutError:
@@ -67,7 +79,7 @@ class ImageUploadCoordinator:
 
     async def get(self, key, upload):
         now = time.monotonic()
-        ttl = config.image_upload_cache_ttl_seconds
+        ttl = self.cache_ttl
         for cached_key, (created, _) in list(self.cache.items()):
             if not ttl or now - created >= ttl:
                 self.cache.pop(cached_key, None)
@@ -79,7 +91,7 @@ class ImageUploadCoordinator:
         async def execute():
             async with self.slot(key[0]):
                 media_id = await upload()
-            if config.image_upload_cache_ttl_seconds > 0:
+            if self.cache_ttl > 0:
                 self.cache[key] = (time.monotonic(), media_id)
                 self.cache.move_to_end(key)
                 while len(self.cache) > self.MAX_CACHE_ENTRIES:
@@ -104,3 +116,20 @@ class ImageUploadCoordinator:
                 if not task.done():
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+
+class ImageDownloadCoordinator(ImageUploadCoordinator):
+    """Merge simultaneous reads only; never retain downloaded bytes afterward."""
+
+    @property
+    def global_limit(self):
+        return config.image_download_global_concurrency
+
+    @property
+    def account_limit(self):
+        # Reference downloads precede account selection and use service routing.
+        return self.global_limit
+
+    @property
+    def cache_ttl(self):
+        return 0

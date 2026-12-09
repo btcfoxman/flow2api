@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 from curl_cffi.requests import AsyncSession
 from ..core.config import config
 from ..core.logger import debug_logger
+from .image_preparation import ImageDownloadCoordinator
 
 
 class FileCache:
@@ -39,6 +40,7 @@ class FileCache:
         self.flow_client = flow_client
         self._cleanup_task = None
         self._download_locks: Dict[str, asyncio.Lock] = {}
+        self.reference_downloads = ImageDownloadCoordinator()
 
     def _is_cleanup_disabled(self) -> bool:
         return self.default_timeout <= 0

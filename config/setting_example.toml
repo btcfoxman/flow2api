@@ -50,6 +50,8 @@ image_timeout = 300
 video_timeout = 1500
 async_task_queue_capacity = 50
 # Native Flow preparation; configurable in the management page, hot-reloaded.
+image_download_concurrency = 4  # per task, 1-8; simultaneous identical URLs share one read
+image_download_global_concurrency = 12  # reference reads only, 1-64
 flow_project_cache_ttl_seconds = 60  # 0 disables verified project reuse (max 60)
 image_upload_concurrency = 2  # per task/account, 1-8; browser verification remains serialized
 image_upload_global_concurrency = 12  # shared across accounts, 1-64

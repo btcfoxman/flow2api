@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 from src.core.config import config
 from src.core.database import Database
 from src.core.models import Token
-from src.services.image_preparation import ImageUploadCoordinator, upload_ordered
+from src.services.image_preparation import ImageUploadCoordinator, ImageDownloadCoordinator, upload_ordered
 from src.services.token_manager import TokenManager
 from src.services.flow_angular import AngularSubmissionUncertain
 from src.services.flow_client import FlowClient
@@ -19,7 +19,8 @@ class PreparationSettings(unittest.TestCase):
     def setUp(self):
         saved = copy.deepcopy(config._config)
         self.addCleanup(lambda: setattr(config, '_config', saved))
-        for name, value in {'flow_project_cache_ttl_seconds':60, 'image_upload_concurrency':2,
+        for name, value in {'image_download_concurrency':4, 'image_download_global_concurrency':2,
+                            'flow_project_cache_ttl_seconds':60, 'image_upload_concurrency':2,
                             'image_upload_global_concurrency':3, 'image_upload_cache_ttl_seconds':300}.items():
             config.set_image_preparation(name, value)
 
@@ -90,6 +91,48 @@ class ProjectReuseTests(PreparationSettings, unittest.IsolatedAsyncioTestCase):
 
 
 class UploadPreparationTests(PreparationSettings, unittest.IsolatedAsyncioTestCase):
+    async def test_reference_downloads_coalesce_but_never_keep_bytes_afterwards(self):
+        from src.api import routes
+        coordinator = ImageDownloadCoordinator()
+        release, started = asyncio.Event(), asyncio.Event()
+        async def read(*args):
+            started.set(); await release.wait(); return b'image'
+        download = AsyncMock(side_effect=read)
+        handler = SimpleNamespace(file_cache=SimpleNamespace(reference_downloads=coordinator))
+        with patch.object(routes, 'generation_handler', handler), patch.object(routes, '_download_remote_media_data', download):
+            first = asyncio.create_task(routes.retrieve_image_data('https://media.example/image'))
+            await started.wait()
+            second = asyncio.create_task(routes.retrieve_image_data('https://media.example/image'))
+            await asyncio.sleep(0)
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError): await first
+            release.set()
+            self.assertEqual(await second, b'image')
+            download.assert_awaited_once()
+            self.assertEqual(coordinator.cache, {})
+            self.assertEqual(coordinator.inflight, {})
+            self.assertEqual(await routes.retrieve_image_data('https://media.example/image'), b'image')
+            self.assertEqual(download.await_count, 2)
+
+    async def test_reference_download_global_limit_and_input_order(self):
+        from src.api import routes
+        coordinator = ImageDownloadCoordinator()
+        active = maximum = 0
+        async def read(uri):
+            nonlocal active, maximum
+            active += 1; maximum = max(maximum, active)
+            try:
+                await asyncio.sleep((4-int(uri))*.003)
+                return uri.encode()
+            finally: active -= 1
+        async def load(uri):
+            return await coordinator.get((0, uri), lambda: read(uri))
+        with patch.object(routes, '_load_image_bytes_from_uri', AsyncMock(side_effect=load)):
+            result = await routes._load_reference_images(['0', b'inline', '1', '2', '3'])
+        self.assertEqual(result, [b'0', b'inline', b'1', b'2', b'3'])
+        self.assertEqual(maximum, 2)
+        self.assertEqual((active,coordinator.active,coordinator.cache,coordinator.inflight), (0,0,{},{}))
+
     async def test_upload_failure_never_reaches_paid_generation(self):
         from src.services.generation_handler import GenerationHandler
         handler = GenerationHandler.__new__(GenerationHandler)
@@ -239,21 +282,25 @@ class PreparationConfigTests(PreparationSettings, unittest.IsolatedAsyncioTestCa
             db = Database(db_path=folder+'/test.sqlite')
             await db.init_db(); await db.init_config_from_toml({}, is_first_startup=True)
             current = await db.get_generation_config()
+            self.assertEqual((current.image_download_concurrency, current.image_download_global_concurrency), (4,12))
             self.assertEqual((current.flow_project_cache_ttl_seconds, current.image_upload_concurrency,
                               current.image_upload_global_concurrency, current.image_upload_cache_ttl_seconds), (60,2,12,300))
             with patch.object(admin, 'db', db):
                 await admin.update_generation_timeout(admin.GenerationConfigRequest(
+                    image_download_concurrency=3, image_download_global_concurrency=10,
                     flow_project_cache_ttl_seconds=0, image_upload_concurrency=3,
                     image_upload_global_concurrency=16, image_upload_cache_ttl_seconds=0), 'test')
                 await admin.update_generation_config(admin.GenerationConfigRequest(image_timeout=350), 'test')
                 result = (await admin.get_generation_config('test'))['config']
             self.assertEqual(result['image_upload_concurrency'], 3)
+            self.assertEqual((result['image_download_concurrency'], result['image_download_global_concurrency']), (3,10))
+            self.assertEqual((config.image_download_concurrency, config.image_download_global_concurrency), (3,10))
             self.assertEqual(result['image_upload_global_concurrency'], 16)
             self.assertEqual(result['flow_project_cache_ttl_seconds'], 0)
             self.assertEqual(config.image_upload_concurrency, 3)
             self.assertEqual(config.image_timeout, 350)
             async with db._connect(write=True) as conn:
-                for name in ('flow_project_cache_ttl_seconds','image_upload_concurrency',
+                for name in ('image_download_concurrency','image_download_global_concurrency','flow_project_cache_ttl_seconds','image_upload_concurrency',
                              'image_upload_global_concurrency','image_upload_cache_ttl_seconds'):
                     await conn.execute('ALTER TABLE generation_config DROP COLUMN '+name)
                 await conn.commit()
@@ -261,11 +308,13 @@ class PreparationConfigTests(PreparationSettings, unittest.IsolatedAsyncioTestCa
             result = await db.get_generation_config()
             self.assertEqual(result.image_timeout, 350)
             self.assertEqual(result.image_upload_concurrency, 2)
+            self.assertEqual(result.image_download_concurrency, 4)
 
     def test_admin_rejects_unsafe_budgets(self):
         from pydantic import ValidationError
         from src.api.admin import GenerationConfigRequest
         for value in ({'image_upload_concurrency':0}, {'image_upload_concurrency':9},
+                      {'image_download_concurrency':0}, {'image_download_global_concurrency':65},
                       {'image_upload_global_concurrency':65}, {'flow_project_cache_ttl_seconds':61},
                       {'image_upload_cache_ttl_seconds':-1}):
             with self.assertRaises(ValidationError): GenerationConfigRequest(**value)

@@ -6,6 +6,8 @@ from typing import Dict, Any, Optional
 
 DEFAULT_YESCAPTCHA_TASK_TYPE = "RecaptchaV3TaskProxylessM1"
 IMAGE_PREPARATION_LIMITS = {
+    "image_download_concurrency": (4, 1, 8),
+    "image_download_global_concurrency": (12, 1, 64),
     "flow_project_cache_ttl_seconds": (60, 0, 60),
     "image_upload_concurrency": (2, 1, 8),
     "image_upload_global_concurrency": (12, 1, 64),
@@ -398,6 +400,14 @@ class Config:
 
     def set_image_preparation(self, name: str, value: int):
         self._config.setdefault("generation", {})[name] = normalize_image_preparation(name, value)
+
+    @property
+    def image_download_concurrency(self) -> int:
+        return self._image_preparation("image_download_concurrency")
+
+    @property
+    def image_download_global_concurrency(self) -> int:
+        return self._image_preparation("image_download_global_concurrency")
 
     def _image_preparation(self, name):
         return normalize_image_preparation(name, self._config.get("generation", {}).get(name))

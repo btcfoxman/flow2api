@@ -14,6 +14,7 @@ import uuid
 from urllib.parse import unquote, urlparse
 
 from curl_cffi.requests import AsyncSession
+from curl_cffi import CurlOpt
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import AliasChoices, BaseModel, Field
@@ -43,6 +44,7 @@ from ..services.generation_handler import (
     video_credit_reservation,
 )
 from ..services.browser_captcha_extension import ExtensionCaptchaService
+from ..services.image_preparation import upload_ordered
 from ..services.model_capabilities import (
     log_capability_rejection, supports_flow_model, transport_enabled, uses_flow_only_protocol,
 )
@@ -494,8 +496,8 @@ async def _resolve_remote_media_proxy_candidates(
     file_cache: Any,
     media_type: str,
 ) -> List[tuple[str, Optional[str]]]:
-    """Resolve media proxy, request proxy, then direct without exposing addresses."""
-    candidates: List[tuple[str, Optional[str]]] = []
+    """Reference media starts direct, then switches to configured proxy routes."""
+    candidates: List[tuple[str, Optional[str]]] = [("direct", None)]
     preferred_proxy = None
     request_proxy = None
 
@@ -523,7 +525,6 @@ async def _resolve_remote_media_proxy_candidates(
         candidates.append((preferred_label, preferred_proxy))
     if request_proxy and request_proxy != preferred_proxy:
         candidates.append(("request_proxy", request_proxy))
-    candidates.append(("direct", None))
     return candidates
 
 
@@ -546,10 +547,12 @@ async def _download_remote_media_data(
         started_at = time.monotonic()
         try:
             # Keep the direct candidate independent of process-wide proxy vars.
-            async with AsyncSession(trust_env=False) as session:
+            async with AsyncSession(trust_env=False, curl_options={
+                CurlOpt.LOW_SPEED_LIMIT: 16 * 1024, CurlOpt.LOW_SPEED_TIME: 5,
+            }) as session:
                 response = await session.get(
                     url,
-                    timeout=timeout,
+                    timeout=(min(8, timeout), timeout),
                     proxy=proxy_url,
                     headers=headers,
                     allow_redirects=True,
@@ -617,7 +620,12 @@ async def retrieve_image_data(url: str) -> Optional[bytes]:
     except Exception as exc:
         debug_logger.log_warning(f"[CONTEXT] 本地缓存读取失败: {str(exc)}")
 
-    return await _download_remote_media_data(url, "image", 60, file_cache)
+    async def download():
+        return await _download_remote_media_data(url, "image", 60, file_cache)
+    coordinator = getattr(file_cache, "reference_downloads", None)
+    if coordinator is not None:
+        return await coordinator.get((0, url), download)
+    return await download()
 
 
 async def retrieve_video_data(url: str) -> Optional[bytes]:
@@ -654,6 +662,12 @@ async def _load_image_bytes_from_uri(uri: str) -> bytes:
         raise HTTPException(status_code=400, detail=IMAGE_LOAD_FAILURE_MESSAGE)
 
     raise HTTPException(status_code=400, detail="不支持的参考图片地址格式")
+
+
+async def _load_reference_images(sources: List[Any]) -> List[bytes]:
+    async def load(source):
+        return source if isinstance(source, bytes) else await _load_image_bytes_from_uri(source)
+    return await upload_ordered(sources, load, config.image_download_concurrency)
 
 
 async def _load_video_bytes_from_uri(uri: str) -> tuple[bytes, str, str]:
@@ -839,7 +853,7 @@ async def _extract_prompt_and_images_from_openai_messages(
     last_message = messages[-1]
     content = last_message.content
     prompt_parts: List[str] = []
-    images: List[bytes] = []
+    image_sources: List[str] = []
     video_media_id: Optional[str] = None
     video_bytes: Optional[bytes] = None
     video_mime_type: Optional[str] = None
@@ -860,7 +874,7 @@ async def _extract_prompt_and_images_from_openai_messages(
                 if image_url.startswith("extend://"):
                     video_media_id = image_url[len("extend://"):]
                 else:
-                    images.append(await _load_image_bytes_from_uri(image_url))
+                    image_sources.append(image_url)
             elif item_type == "video_url":
                 video_url = _extract_url_value(item.get("video_url")) or ""
                 if video_url.startswith("extend://"):
@@ -869,6 +883,7 @@ async def _extract_prompt_and_images_from_openai_messages(
                     video_bytes, video_mime_type, video_file_name = await _load_video_bytes_from_uri(video_url)
 
     prompt = "\n".join(part for part in prompt_parts if part).strip()
+    images = await _load_reference_images(image_sources)
     return prompt, images, video_media_id, video_bytes, video_mime_type, video_file_name
 
 
@@ -922,7 +937,7 @@ async def _extract_prompt_and_images_from_gemini_contents(
     )
 
     prompt_parts: List[str] = []
-    images: List[bytes] = []
+    image_sources: List[Any] = []
     video_bytes: Optional[bytes] = None
     video_mime_type: Optional[str] = None
     video_file_name: Optional[str] = None
@@ -935,7 +950,7 @@ async def _extract_prompt_and_images_from_gemini_contents(
         elif part.inlineData is not None:
             mime_type = part.inlineData.mimeType.lower()
             if mime_type.startswith("image/"):
-                images.append(base64.b64decode(part.inlineData.data))
+                image_sources.append(base64.b64decode(part.inlineData.data))
             elif mime_type.startswith("video/") or mime_type == "application/octet-stream":
                 video_bytes = base64.b64decode(part.inlineData.data)
                 video_mime_type = part.inlineData.mimeType
@@ -953,7 +968,7 @@ async def _extract_prompt_and_images_from_gemini_contents(
             if mime_type.startswith("video/") or mime_type == "application/octet-stream":
                 video_bytes, video_mime_type, video_file_name = await _load_video_bytes_from_uri(part.fileData.fileUri)
             elif not mime_type or mime_type.startswith("image/"):
-                images.append(await _load_image_bytes_from_uri(part.fileData.fileUri))
+                image_sources.append(part.fileData.fileUri)
             else:
                 raise HTTPException(
                     status_code=400,
@@ -961,6 +976,7 @@ async def _extract_prompt_and_images_from_gemini_contents(
                 )
 
     prompt = "\n".join(part for part in prompt_parts if part).strip()
+    images = await _load_reference_images(image_sources)
     return prompt, images, video_bytes, video_mime_type, video_file_name
 
 
@@ -1126,7 +1142,7 @@ async def _normalize_omni12_create_payload(payload: Dict[str, Any]) -> Normalize
             validate_omni_source(probe["duration"], plan["seconds"])
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-    images = [await _load_image_bytes_from_uri(uri) for uri in plan["images"]]
+    images = await _load_reference_images(plan["images"])
     return NormalizedGenerationRequest(
         model=plan["model"], prompt=plan["prompt"], images=images,
         video_bytes=video_bytes, video_mime_type=video_mime_type, video_file_name=video_file_name,
@@ -2183,7 +2199,7 @@ async def _run_async_image_response_task(
     try:
         request_payload = json.loads(item["request_payload"])
         image_uris = request_payload.get("image_uris") or []
-        images = [await _load_image_bytes_from_uri(uri) for uri in image_uris]
+        images = await _load_reference_images(image_uris)
         payload = _enrich_payload_with_direct_url(
             _parse_handler_result(
                 await _collect_non_stream_result(

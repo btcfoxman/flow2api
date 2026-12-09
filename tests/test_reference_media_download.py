@@ -48,7 +48,7 @@ class ReferenceMediaDownloadTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_retryable_failures_rotate_media_request_and_direct_routes(self):
+    async def test_retryable_failures_rotate_direct_media_and_request_routes(self):
         outcomes = [
             RuntimeError("connection reset"),
             FakeResponse(502, b"bad gateway", "text/plain"),
@@ -78,12 +78,13 @@ class ReferenceMediaDownloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [call["proxy"] for call in calls],
             [
+                None,
                 "http://media-proxy:8080",
                 "http://request-proxy:8080",
-                None,
             ],
         )
         self.assertTrue(all(call["allow_redirects"] for call in calls))
+        self.assertTrue(all(call["timeout"] == (8, 60) for call in calls))
         self.assertEqual(sleep_mock.await_count, 2)
 
     async def test_non_retryable_client_error_on_only_route_stops_immediately(self):
@@ -108,7 +109,7 @@ class ReferenceMediaDownloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         sleep_mock.assert_not_awaited()
 
-    async def test_forbidden_media_proxy_falls_back_to_direct_route(self):
+    async def test_forbidden_direct_falls_back_to_media_proxy(self):
         outcomes = [
             FakeResponse(403, b"blocked", "text/plain"),
             FakeResponse(200, b"\xff\xd8\xffimage", "image/jpeg"),
@@ -124,7 +125,7 @@ class ReferenceMediaDownloadTests(unittest.IsolatedAsyncioTestCase):
                 "https://media.example/reference.jpg", "image", 60, file_cache,
             )
         self.assertEqual(result, b"\xff\xd8\xffimage")
-        self.assertEqual([call["proxy"] for call in calls], ["http://media-proxy:8080", None])
+        self.assertEqual([call["proxy"] for call in calls], [None, "http://media-proxy:8080"])
         sleep_mock.assert_not_awaited()
 
     async def test_new_image_url_retries_after_short_lived_404(self):

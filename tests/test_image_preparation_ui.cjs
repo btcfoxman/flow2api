@@ -4,11 +4,11 @@ const vm=require('node:vm');
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const html=readFileSync(path.join(__dirname,'../static/manage.html'),'utf8');
-const fields=['cfgFlowProjectCacheTTL','cfgImageUploadConcurrency','cfgImageUploadGlobalConcurrency','cfgImageUploadCacheTTL'];
+const fields=['cfgImageDownloadConcurrency','cfgImageDownloadGlobalConcurrency','cfgFlowProjectCacheTTL','cfgImageUploadConcurrency','cfgImageUploadGlobalConcurrency','cfgImageUploadCacheTTL'];
 function definition(name){return html.split('\n').find(line=>line.trim().startsWith(name+'=')).trim().replace(/,$/,'');}
 function harness(config={}){
   const values={cfgImageTimeout:300,cfgVideoTimeout:1500,cfgMaxRetries:3,cfgAsyncTaskQueueCapacity:50,
-    cfgFlowProjectCacheTTL:60,cfgImageUploadConcurrency:2,cfgImageUploadGlobalConcurrency:12,cfgImageUploadCacheTTL:300};
+    cfgImageDownloadConcurrency:4,cfgImageDownloadGlobalConcurrency:12,cfgFlowProjectCacheTTL:60,cfgImageUploadConcurrency:2,cfgImageUploadGlobalConcurrency:12,cfgImageUploadCacheTTL:300};
   const elements=Object.fromEntries(Object.entries(values).map(([key,value])=>[key,{value}]));
   elements.asyncTaskQueueStatus={};
   const requests=[],toasts=[];
@@ -23,12 +23,14 @@ test('preparation settings render defaults and all scripts compile',()=>{
   for(const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g))new vm.Script(match[1]);
 });
 test('disabled caches survive load and all four settings survive save',async()=>{
-  const {ctx,elements,requests}=harness({flow_project_cache_ttl_seconds:0,image_upload_concurrency:3,
+  const {ctx,elements,requests}=harness({image_download_concurrency:3,image_download_global_concurrency:10,flow_project_cache_ttl_seconds:0,image_upload_concurrency:3,
     image_upload_global_concurrency:16,image_upload_cache_ttl_seconds:0});
   await ctx.load();
-  assert.deepEqual(fields.map(id=>elements[id].value),[0,3,16,0]);
+  assert.deepEqual(fields.map(id=>elements[id].value),[3,10,0,3,16,0]);
   await ctx.save();
   const body=JSON.parse(requests.find(r=>r.options?.method==='POST').options.body);
+  assert.equal(body.image_download_concurrency,3);
+  assert.equal(body.image_download_global_concurrency,10);
   assert.equal(body.flow_project_cache_ttl_seconds,0);
   assert.equal(body.image_upload_concurrency,3);
   assert.equal(body.image_upload_global_concurrency,16);

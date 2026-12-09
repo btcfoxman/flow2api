@@ -148,6 +148,8 @@ class GenerationConfig(BaseModel):
     max_retries: int = 3  # 请求最大重试次数
     async_task_queue_capacity: int = 50  # 异步任务排队池容量
     flow_project_cache_ttl_seconds: int = 60
+    image_download_concurrency: int = 4
+    image_download_global_concurrency: int = 12
     image_upload_concurrency: int = 2
     image_upload_global_concurrency: int = 12
     image_upload_cache_ttl_seconds: int = 300

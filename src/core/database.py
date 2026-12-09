@@ -756,6 +756,8 @@ class Database:
                     ("max_retries", "INTEGER DEFAULT 3"),
                     ("async_task_queue_capacity", "INTEGER DEFAULT 50"),
                     ("flow_project_cache_ttl_seconds", "INTEGER DEFAULT 60"),
+                    ("image_download_concurrency", "INTEGER DEFAULT 4"),
+                    ("image_download_global_concurrency", "INTEGER DEFAULT 12"),
                     ("image_upload_concurrency", "INTEGER DEFAULT 2"),
                     ("image_upload_global_concurrency", "INTEGER DEFAULT 12"),
                     ("image_upload_cache_ttl_seconds", "INTEGER DEFAULT 300"),
@@ -1102,6 +1104,8 @@ class Database:
                     max_retries INTEGER DEFAULT 3,
                     async_task_queue_capacity INTEGER DEFAULT 50,
                     flow_project_cache_ttl_seconds INTEGER DEFAULT 60,
+                    image_download_concurrency INTEGER DEFAULT 4,
+                    image_download_global_concurrency INTEGER DEFAULT 12,
                     image_upload_concurrency INTEGER DEFAULT 2,
                     image_upload_global_concurrency INTEGER DEFAULT 12,
                     image_upload_cache_ttl_seconds INTEGER DEFAULT 300,
@@ -2921,6 +2925,8 @@ class Database:
         max_retries: Optional[int] = None,
         async_task_queue_capacity: Optional[int] = None,
         flow_project_cache_ttl_seconds: Optional[int] = None,
+        image_download_concurrency: Optional[int] = None,
+        image_download_global_concurrency: Optional[int] = None,
         image_upload_concurrency: Optional[int] = None,
         image_upload_global_concurrency: Optional[int] = None,
         image_upload_cache_ttl_seconds: Optional[int] = None,
@@ -2988,6 +2994,8 @@ class Database:
                     normalized_async_task_queue_capacity,
                 ))
             preparation = {"flow_project_cache_ttl_seconds": flow_project_cache_ttl_seconds,
+                           "image_download_concurrency": image_download_concurrency,
+                           "image_download_global_concurrency": image_download_global_concurrency,
                            "image_upload_concurrency": image_upload_concurrency,
                            "image_upload_global_concurrency": image_upload_global_concurrency,
                            "image_upload_cache_ttl_seconds": image_upload_cache_ttl_seconds}
@@ -3251,8 +3259,7 @@ class Database:
             config.set_image_timeout(generation_config.image_timeout)
             config.set_video_timeout(generation_config.video_timeout)
             config.set_flow_max_retries(generation_config.max_retries)
-            for name in ("flow_project_cache_ttl_seconds", "image_upload_concurrency",
-                         "image_upload_global_concurrency", "image_upload_cache_ttl_seconds"):
+            for name in IMAGE_PREPARATION_LIMITS:
                 config.set_image_preparation(name, getattr(generation_config, name))
             config.set_async_task_queue_capacity(
                 generation_config.async_task_queue_capacity
