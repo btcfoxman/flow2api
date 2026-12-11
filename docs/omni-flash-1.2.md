@@ -24,14 +24,26 @@ Abra models is performed.
 
 The verified browser reference-video option uses `macaron_cookie_edit` for paid
 accounts and uses only one
-source video. Output duration follows the source; the service does not trim it.
+source video. Output duration follows the uploaded source. Before uploading,
+the service automatically retimes a reference to the requested duration:
+shorter videos slow down (6s to 8s uses 0.75x playback); longer videos speed up
+(8s to 4s uses 2x playback). This preserves the full timeline rather than
+truncating content or repeating the clip. Existing audio follows the same
+speed change while preserving pitch; silent inputs remain silent.
 The public source-video mode selects paid accounts only: the free
 `macaron_cookie_edit_entry` is present in the catalog but has not passed
 acceptance. A free-account API submission reached an upstream terminal failure
 (`wire_status: 4`); this does not establish its underlying failure reason.
 `ffprobe` checks actual media duration and frame rate. Upstream media metadata
 is checked again after upload, bound to the selected account/project/media.
-An integer duration may differ by at most 0.15s for a container tail.
+An integer duration may differ by at most 0.15s for a container tail. References
+already within that tolerance are uploaded unchanged. Other valid sources,
+including those outside 4–15s, are retimed to the requested 4–15s output.
+Converted media uses H.264/AAC MP4 at 24 fps, preserving dimensions (padding
+an odd dimension by one pixel when necessary). FFmpeg runs in the generation
+worker, with two concurrent encodes per process and a 180-second encode timeout;
+cancelled or failed encodes are cleaned up and are never submitted upstream.
+Task performance details record original/processed durations and playback rate.
 
 Completed task responses include server-produced billing facts:
 

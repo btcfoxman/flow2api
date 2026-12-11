@@ -47,7 +47,7 @@ def test_source_duration_tolerance(duration, seconds):
 
 
 @pytest.mark.parametrize("duration,seconds", [(2, 4), (5.3, 5), (16, 15), (float("nan"), 5)])
-def test_source_not_trimmed_to_requested_duration(duration, seconds):
+def test_prepared_source_must_match_requested_duration(duration, seconds):
     with pytest.raises(ValueError):
         validate_omni_source(duration, seconds)
 

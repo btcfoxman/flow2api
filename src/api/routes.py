@@ -1128,7 +1128,7 @@ async def _read_request_payload(raw_request: Request) -> Dict[str, Any]:
 
 async def _normalize_omni12_create_payload(payload: Dict[str, Any]) -> NormalizedGenerationRequest:
     from ..core.omni12 import plan_request
-    from ..services.video_probe import probe_video, validate_omni_source
+    from ..services.video_probe import probe_video
 
     try:
         plan = plan_request(payload)
@@ -1138,8 +1138,9 @@ async def _normalize_omni12_create_payload(payload: Dict[str, Any]) -> Normalize
     if plan["videos"]:
         video_bytes, video_mime_type, video_file_name = await _load_video_bytes_from_uri(plan["videos"][0])
         try:
-            probe = await asyncio.to_thread(probe_video, video_bytes)
-            validate_omni_source(probe["duration"], plan["seconds"])
+            # Reject unreadable media here; retiming belongs in the generation
+            # worker so an async submit does not wait for an FFmpeg encode.
+            await asyncio.to_thread(probe_video, video_bytes)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
     images = await _load_reference_images(plan["images"])

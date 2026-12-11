@@ -2570,11 +2570,30 @@ class GenerationHandler:
             source_duration_ns = None
             source_fps = 24.0
             if model_config.get("source_output_seconds"):
-                from .video_probe import probe_video, validate_omni_source
+                from .video_probe import prepare_omni_source, validate_omni_source
                 if not video_bytes:
                     raise ValueError("Omni 1.2 public video references require downloadable media")
-                probe = await asyncio.to_thread(probe_video, video_bytes)
-                validate_omni_source(probe["duration"], model_config["source_output_seconds"])
+                prepare_started_at = time.monotonic()
+                video_bytes, probe = await prepare_omni_source(video_bytes, model_config["source_output_seconds"])
+                if probe["retimed"]:
+                    # A transformed file needs a fresh asset, even if a caller
+                    # also supplied an old media ID or a non-MP4 filename.
+                    video_media_id = None
+                    video_mime_type = "video/mp4"
+                    video_file_name = "reference-retimed.mp4"
+                    debug_logger.log_info(
+                        f"[V2V] Retimed reference {probe['original_duration']:.3f}s -> "
+                        f"{probe['duration']:.3f}s (speed={probe['speed']:.4f})"
+                    )
+                    if stream:
+                        yield self._create_stream_chunk(
+                            f"参考视频已自动变速：{probe['original_duration']:.2f} 秒 → {probe['duration']:.2f} 秒\n"
+                        )
+                if video_trace is not None:
+                    video_trace["reference_video_processing"] = {
+                        **probe, "target_seconds": model_config["source_output_seconds"],
+                        "elapsed_ms": int((time.monotonic() - prepare_started_at) * 1000),
+                    }
                 source_fps = probe["fps"]
 
             # ========== 验证和处理图片 ==========
