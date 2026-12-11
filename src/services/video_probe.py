@@ -72,7 +72,10 @@ async def prepare_omni_source(data, requested_seconds):
     while tempo > 2:
         audio_filters.append("atempo=2")
         tempo /= 2
-    audio_filters.extend([f"atempo={tempo:.12g}", "apad", f"atrim=duration={requested_seconds}"])
+    # apad combined with atempo can stall FFmpeg 8 while accelerating a muxed
+    # video/audio input. Preserve its natural retimed audio end; the video and
+    # output duration remain bounded independently, including silent inputs.
+    audio_filters.extend([f"atempo={tempo:.12g}", f"atrim=duration={requested_seconds}"])
     video_filter = (
         f"setpts=(PTS-STARTPTS)*{requested_seconds / original['duration']:.12g},fps=24,"
         "pad=ceil(iw/2)*2:ceil(ih/2)*2,"

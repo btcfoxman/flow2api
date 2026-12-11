@@ -15,6 +15,13 @@ from src.services.generation_handler import GenerationHandler, MODEL_CONFIG
 from src.services import video_probe
 
 
+@pytest.fixture(autouse=True)
+def bound_test_encode_time(monkeypatch):
+    # These 64x48 fixtures encode in well under a second. A stalled encoder
+    # should report its own failure before the complete CI suite is killed.
+    monkeypatch.setattr(video_probe, "RETIME_TIMEOUT_SECONDS", 15)
+
+
 @pytest.fixture
 def source_clip(tmp_path):
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
