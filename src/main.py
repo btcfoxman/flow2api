@@ -254,12 +254,15 @@ account_login_manager = AccountLoginManager(db, token_manager, concurrency_manag
 admin.account_login_manager = account_login_manager
 
 # Create FastAPI app
+from src.iapi import IAPIResolution
+
 app = FastAPI(
     title="Flow2API",
     description="OpenAI-compatible API for Google VideoFX (Veo)",
     version="1.0.0",
     lifespan=lifespan
 )
+app.add_middleware(IAPIResolution)
 from .services.maintenance import MaintenanceMiddleware
 app.add_middleware(MaintenanceMiddleware)
 
