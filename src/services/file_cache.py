@@ -463,6 +463,24 @@ class FileCache:
                 )
                 raise Exception(normalized_error) from e
 
+    async def cache_image_bytes(self, image_data: bytes) -> str:
+        """Cache authenticated output with the actual image format, not a .jpg guess."""
+        import io
+        import uuid
+        from PIL import Image
+
+        def save():
+            with Image.open(io.BytesIO(image_data)) as image:
+                extension = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}.get(image.format)
+                image.verify()
+            if not extension:
+                raise ValueError("Unsupported generated image format")
+            filename = f"{uuid.uuid4().hex}.{extension}"
+            (self.cache_dir / filename).write_bytes(image_data)
+            return filename
+
+        return await asyncio.to_thread(save)
+
     async def cache_base64_image(self, base64_data: str, resolution: str = "") -> str:
         """
         Cache base64 encoded image data to local file

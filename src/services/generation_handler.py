@@ -14,7 +14,9 @@ from ..core.async_queue import (
     AsyncQueueDeferred, AsyncQueueExpired, QUEUE_TIMEOUT_MESSAGE,
     can_defer_queued_submission, queued_task_id,
 )
-from .flow_angular import AngularProtocolError, AngularRpcRejected, video_frame_crop
+from .flow_angular import AngularProtocolError, AngularRpcRejected, AngularSubmissionUncertain, video_frame_crop
+from .flow_async_image import AngularImageTaskFailed, requires_authenticated_image_download
+from .flow_video_download import requires_flow_video_download
 from .image_preparation import upload_ordered
 from ..core.credits import (
     is_quota_exhausted_error,
@@ -2025,7 +2027,7 @@ class GenerationHandler:
             elif isinstance(e, AsyncQueueExpired):
                 error_msg = QUEUE_TIMEOUT_MESSAGE
                 response_status_code = 408
-            elif is_quota_exhausted_error(raw_error_msg):
+            elif is_quota_exhausted_error(raw_error_msg) and not response_state.get("submitted_image_task"):
                 await self._handle_quota_exhausted_error(
                     token,
                     raw_error_msg,
@@ -2038,6 +2040,7 @@ class GenerationHandler:
                 if (
                     quota_switches_remaining > 0
                     and not response_state.get("submitted_video_task_id")
+                    and not response_state.get("submitted_image_task")
                 ):
                     switch_number = MAX_QUOTA_ACCOUNT_SWITCHES - quota_switches_remaining + 1
                     perf_trace["quota_account_switches"] = switch_number
@@ -2096,6 +2099,10 @@ class GenerationHandler:
                     return
                 error_msg = quota_exhausted_message(required_credits)
                 response_status_code = 503
+            elif isinstance(e, AngularSubmissionUncertain) and response_state.get("submitted_image_task"):
+                error_msg = "图片生成结果暂未确认，请勿重复提交。"
+                response_status_code = 502
+                error_code = "image_result_unconfirmed"
             elif is_native_session_error(e):
                 error_msg = media_service_unavailable_message(generation_type)
                 response_status_code = 503
@@ -2129,6 +2136,9 @@ class GenerationHandler:
                 error_msg = ("提示词、参考素材或请求条件不符合要求，请调整后重试。"
                              if response_status_code == 400 else
                              "当前模型或请求暂不可用，请更换模型或联系管理员。")
+            elif isinstance(e, AngularImageTaskFailed):
+                error_msg = "图片生成失败，请稍后重试。"
+                response_status_code = 502
             else:
                 error_msg = f"生成失败: {raw_error_msg}"
                 response_status_code = 500
@@ -2264,6 +2274,19 @@ class GenerationHandler:
                     token_id=token.id,
                     status_text=status_text,
                     progress=progress,
+                    response_extra=({"image_task": response_state["submitted_image_task"]}
+                                    if response_state.get("submitted_image_task") else None),
+                )
+
+            async def _image_task_callback(receipt: Dict[str, Any]):
+                # Persist the server-assigned identity as soon as it is accepted,
+                # even if polling later times out or the caller disconnects.
+                response_state["submitted_image_task"] = dict(receipt)
+                if image_trace is not None:
+                    image_trace["image_task"] = dict(receipt)
+                await self._update_request_log_progress(
+                    request_log_state, token_id=token.id, status_text="image_polling", progress=60,
+                    response_extra={"image_task": dict(receipt)},
                 )
 
             generate_started_at = time.time()
@@ -2277,6 +2300,7 @@ class GenerationHandler:
                 token_id=token.id,
                 token_image_concurrency=token.image_concurrency,
                 progress_callback=_image_progress_callback,
+                image_task_callback=_image_task_callback,
                 **({"thinking_level": model_config["thinking_level"]}
                    if model_config.get("thinking_level") else {}),
                 **({"image_resolution": model_config["image_resolution"]}
@@ -2444,7 +2468,23 @@ class GenerationHandler:
             local_url = image_url
             native_resolution_label = str(model_config.get("image_resolution") or "1k").upper()
             cache_started_at = time.time()
-            if config.cache_enabled and not self._result_has_proxy_mapping(image_url):
+            if requires_authenticated_image_download(image_url):
+                await self._update_request_log_progress(
+                    request_log_state, token_id=token.id, status_text="caching_image", progress=90,
+                    response_extra=({"image_task": response_state["submitted_image_task"]}
+                                    if response_state.get("submitted_image_task") else None),
+                )
+                try:
+                    raw = await self.flow_client.download_flow_image(token.id, project_id, image_url)
+                    cached_filename = await self.file_cache.cache_image_bytes(raw)
+                    local_url = f"{self._get_base_url(response_state)}/tmp/{cached_filename}"
+                except Exception as exc:
+                    # A session-bound 403 URL is never a usable fallback result.
+                    if image_trace is not None:
+                        image_trace["download_error"] = (exc.diagnostics if isinstance(exc, AngularProtocolError)
+                                                         else {"error_type": type(exc).__name__})
+                    raise ResultStorageError("image_download_failed") from None
+            elif config.cache_enabled and not self._result_has_proxy_mapping(image_url):
                 await self._update_request_log_progress(
                     request_log_state,
                     token_id=token.id,
@@ -3543,11 +3583,29 @@ class GenerationHandler:
                         response_extra={"upstream_status": status},
                     )
                     original_video_url = video_url
+                    download_args = {}
+                    if (operation.get("transport") == "angular" and requires_flow_video_download(video_url)):
+                        await self._update_request_log_progress(
+                            request_log_state, token_id=token.id, status_text="caching_video", progress=92,
+                        )
+                        try:
+                            downloaded = await self.flow_client.download_flow_video(
+                                token.id, project_id, video_url, self.file_cache.cache_dir, media_id=video_media_id,
+                            )
+                            download_args["input_filename"] = downloaded["filename"]
+                            response_state["video_download"] = {
+                                key: downloaded[key] for key in ("bytes", "width", "height", "duration")
+                            }
+                        except Exception as exc:
+                            if isinstance(exc, AngularProtocolError):
+                                response_state["video_download"] = exc.diagnostics
+                            raise ResultStorageError("video_authenticated_download_failed") from None
                     local_url = await self.watermark_processor.apply_policy(
                         url=video_url,
                         watermark=bool(watermark),
                         file_cache=self.file_cache,
                         public_base_url=self._get_base_url(response_state),
+                        **download_args,
                     )
                     if config.cache_enabled and local_url == original_video_url and not self._result_has_proxy_mapping(local_url):
                         await self._update_request_log_progress(request_log_state, token_id=token.id, status_text="caching_video", progress=92)

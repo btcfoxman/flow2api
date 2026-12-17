@@ -26,7 +26,12 @@ from ..core.session_availability import SessionAvailability
 from .flow_angular import (AngularProtocolError, AngularSubmissionUncertain, AngularRpcRejected, build_video_rpc,
                           use_angular_video, video_operations, build_image_rpc, image_result, FLOW_RPC_URL,
                           build_create_project_rpc, created_project, build_image_upload_rpc, uploaded_image_id,
-                          build_image_upsample_rpc, upscaled_image, source_video_duration_ns)
+                          build_image_upsample_rpc, upscaled_image, source_video_duration_ns,
+                          signed_video_download_url, verified_video_download_url, media_rows)
+from .flow_async_image import (
+    ASYNC_IMAGE_MODELS, AngularImageTaskFailed, build_async_image_rpc,
+    image_task_receipt, image_task_result, authenticated_image_url,
+)
 
 try:
     import httpx
@@ -936,6 +941,7 @@ class FlowClient:
         at: str,
         attempt_trace: Optional[Dict[str, Any]] = None,
         token_id: Optional[int] = None,
+        image_task_callback: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
     ) -> Dict[str, Any]:
         """Keep native image POSTs within the generation timeout; never replay an uncertain POST."""
         request_timeout = config.flow_image_request_timeout
@@ -954,6 +960,11 @@ class FlowClient:
             from .browser_captcha_native_cdp import BrowserCaptchaService
             service = await BrowserCaptchaService.get_instance(self.db)
             if flow_account:
+                if image_model in ASYNC_IMAGE_MODELS:
+                    return await self._generate_async_flow_image(
+                        service, json_data, int(fingerprint["native_token_id"]),
+                        attempt_trace, image_task_callback,
+                    )
                 # Native image generation finishes in the same HTTP response.
                 # The legacy 40s transport timeout can abort a paid generation
                 # before its result arrives; use the configured image budget.
@@ -1057,6 +1068,80 @@ class FlowClient:
         if last_error is not None:
             raise last_error
         raise RuntimeError("图片生成请求失败")
+
+    async def _generate_async_flow_image(self, service, rest, token_id, trace=None, on_accepted=None):
+        """Submit once, then poll the accepted ID within the image time budget.
+
+        Each read releases the browser lock. Polling errors never enter captcha
+        retry or account failover, and no signed URL or captcha is logged.
+        """
+        budget = min(1800, max(1, int(config.image_timeout)))
+        deadline = time.monotonic() + budget
+        rpc, payload = build_async_image_rpc(rest)
+        project_id = rest["clientContext"]["projectId"]
+        if isinstance(trace, dict):
+            trace.update(rpc_id=rpc, timeout_seconds=budget, poll_attempts=0, poll_errors=0)
+        try:
+            response = await service.fetch_json(
+                token_id=token_id, project_id=project_id, url=FLOW_RPC_URL,
+                json_data={"rpc_id": rpc, "payload": payload}, timeout=budget,
+            )
+        except (AngularRpcRejected, AngularSubmissionUncertain, NativeSessionError):
+            raise
+        except Exception as exc:
+            # An HTTP 5xx or interrupted evaluation can follow acceptance. Do not
+            # let the generic generation retry loop issue a second paid launch.
+            raise AngularSubmissionUncertain(
+                "Flow image submission outcome is unconfirmed; automatic resubmission is disabled",
+                diagnostics={"stage": "image_submit", "rpc_id": rpc, "error_type": type(exc).__name__},
+            ) from None
+        receipt = image_task_receipt(response.get("rpc_payload"), project_id=project_id,
+                                     token_id=token_id, batch_id=payload[3][0])
+        if isinstance(trace, dict):
+            trace["image_task"] = dict(receipt)
+        try:
+            if on_accepted is not None:
+                await on_accepted(dict(receipt))
+            result = image_task_result(response["rpc_payload"], receipt)
+            if result:
+                return result
+            interval = max(1.0, min(10.0, float(config.poll_interval)))
+            while time.monotonic() < deadline:
+                await asyncio.sleep(min(interval, max(0, deadline - time.monotonic())))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if isinstance(trace, dict):
+                    trace["poll_attempts"] += 1
+                try:
+                    response = await service.fetch_json(
+                        token_id=token_id, project_id=project_id, url=FLOW_RPC_URL,
+                        json_data={"rpc_id": "iFxMud", "payload": [[receipt["media_id"]], None, None, [1]]},
+                        timeout=min(30, remaining),
+                    )
+                except Exception as exc:
+                    # A failed lookup (including temporary 404, 429, timeout or
+                    # session refresh) does not change an accepted task's outcome.
+                    if isinstance(trace, dict):
+                        trace["poll_errors"] += 1
+                        trace["last_poll_error_type"] = type(exc).__name__
+                    continue
+                result = image_task_result(response.get("rpc_payload"), receipt)
+                if result:
+                    return result
+            raise AngularSubmissionUncertain(
+                "Flow image task is still pending; automatic resubmission is disabled",
+                diagnostics={"stage": "image_poll", "image_task": receipt, "reason": "image_poll_timeout"},
+            )
+        except AngularImageTaskFailed:
+            raise
+        except Exception as exc:
+            if isinstance(exc, AngularSubmissionUncertain):
+                raise
+            raise AngularSubmissionUncertain(
+                "Flow accepted image result is unconfirmed; automatic resubmission is disabled",
+                diagnostics={"stage": "image_poll", "image_task": receipt, "error_type": type(exc).__name__},
+            ) from None
 
     # ========== 认证相关 (使用ST) ==========
 
@@ -1953,6 +2038,53 @@ class FlowClient:
 
         raise RuntimeError(f"uploaded video processing did not finish: {normalized_media_id}")
 
+    async def download_flow_video(self, token_id, project_id, video_url, cache_dir, *, media_id):
+        from .browser_captcha_native_cdp import BrowserCaptchaService
+        from .flow_video_download import download_video_file
+        service = await BrowserCaptchaService.get_instance(self.db)
+
+        async def resolve():
+            # Match the browser's official Download action. Media context [1]
+            # requests FIFE playback; omitting it exposes the original file.
+            response = await service.fetch_json(token_id=token_id, project_id=project_id, url=FLOW_RPC_URL,
+                json_data={"rpc_id": "as29s", "payload": [media_id]}, timeout=30)
+            rows = [row for row in media_rows(response["rpc_payload"]) if row[0] == media_id]
+            if len(rows) != 1 or rows[0][1] != project_id or rows[0][5][8][0] != 3:
+                raise AngularProtocolError("Flow original video binding is unconfirmed")
+            url = signed_video_download_url(rows[0])
+            if not url:
+                raise AngularProtocolError("Flow original video download is not ready")
+            fingerprint = service.get_fingerprint(token_id)
+            if not isinstance(fingerprint, dict) or "proxy_url" not in fingerprint:
+                raise AngularProtocolError("Flow video download account egress is unavailable")
+            return {"url": url, "proxy_url": fingerprint["proxy_url"], "user_agent": fingerprint.get("user_agent")}
+
+        return await download_video_file(resolve, cache_dir)
+
+    async def download_flow_image(self, token_id, project_id, image_url):
+        """Download a completed image through its owning browser, never relaunch."""
+        from .browser_captcha_native_cdp import BrowserCaptchaService
+        service = await BrowserCaptchaService.get_instance(self.db)
+        url = authenticated_image_url(image_url)
+        timeout = max(60, min(180, int(config.image_timeout)))
+        diagnostic = {"stage": "image_download", "attempts": 2, "timeout_seconds": timeout}
+        for attempt in range(2):
+            try:
+                response = await service.fetch_json(
+                    token_id=token_id, project_id=project_id, url=url, method="GET", timeout=timeout,
+                )
+                raw = base64.b64decode(response["base64"], validate=True)
+                if not raw or len(raw) > 64 * 1024 * 1024:
+                    raise ValueError()
+                return raw
+            except Exception as exc:
+                diagnostic["error_type"] = type(exc).__name__
+                if isinstance(exc, AngularProtocolError):
+                    diagnostic["download"] = exc.diagnostics
+                if attempt == 0:
+                    await asyncio.sleep(1)
+        raise AngularProtocolError("Flow image generated but authenticated download failed", diagnostics=diagnostic) from None
+
     async def generate_image(
         self,
         at: str,
@@ -1966,6 +2098,7 @@ class FlowClient:
         progress_callback: Optional[Callable[[str, int], Awaitable[None]]] = None,
         image_resolution: Optional[str] = None,
         thinking_level: Optional[str] = None,
+        image_task_callback: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
     ) -> tuple[dict, str, Dict[str, Any]]:
         """生成图片(同步返回)
 
@@ -2095,6 +2228,7 @@ class FlowClient:
                     at=at,
                     attempt_trace=attempt_trace,
                     token_id=token_id,
+                    **({"image_task_callback": image_task_callback} if image_task_callback else {}),
                 )
                 attempt_trace["success"] = True
                 attempt_trace["duration_ms"] = int((time.time() - attempt_started_at) * 1000)
@@ -3594,10 +3728,13 @@ class FlowClient:
                 timeout=self._get_video_poll_timeout())
             result = video_operations(response["rpc_payload"], token_id=account, project_id=project, expected_ids=ids)
             for index, operation in enumerate(result["operations"]):
-                if (not require_download_url
+                lookup_missing = (operation["status"] == "MEDIA_GENERATION_STATUS_FAILED"
+                                  and operation["operation"].get("error", {}).get("grpc_code") == 5
+                                  and not operation["operation"].get("error", {}).get("public_error"))
+                if not lookup_missing and (not require_download_url
                         or operation["status"] != "MEDIA_GENERATION_STATUS_SUCCESSFUL"):
                     continue
-                if operation["operation"].get("metadata", {}).get("video", {}).get("fifeUrl"):
+                if verified_video_download_url(operation["operation"].get("metadata", {}).get("video", {}).get("fifeUrl")):
                     continue
                 # Some status responses omit renditions. Resolve their signed URL
                 # through the same account, without legacy transport or resubmission.
@@ -3608,6 +3745,16 @@ class FlowClient:
                 resolved = video_operations(response["rpc_payload"], token_id=account, project_id=project,
                                             expected_ids=[operation["mediaName"]])["operations"][0]
                 if resolved["status"] in {"MEDIA_GENERATION_STATUS_FAILED", "MEDIA_GENERATION_STATUS_CANCELLED"}:
+                    if (resolved["status"] == "MEDIA_GENERATION_STATUS_FAILED"
+                            and resolved["operation"].get("error", {}).get("grpc_code") == 5
+                            and not resolved["operation"].get("error", {}).get("public_error")):
+                        # Observed immediately after acceptance: NOT_FOUND can
+                        # precede a successful result. Recheck the same media,
+                        # within the existing polling deadline, never resubmit.
+                        operation["operation"].pop("error", None)
+                        operation["status"] = "MEDIA_GENERATION_STATUS_ACTIVE"
+                        operation["mediaLookupPending"] = True
+                        continue
                     result["operations"][index] = resolved
                     continue
                 if not resolved["operation"].get("metadata", {}).get("video", {}).get("fifeUrl"):
@@ -3615,6 +3762,7 @@ class FlowClient:
                     # Keep polling the same media instead of treating this as
                     # three protocol errors and failing an accepted task.
                     operation["status"] = "MEDIA_GENERATION_STATUS_ACTIVE"
+                    operation["operation"].pop("error", None)
                     operation["downloadUrlPending"] = True
                     continue
                 result["operations"][index] = resolved
@@ -3837,7 +3985,7 @@ class FlowClient:
     ) -> bool:
         """统一处理生成链路的重试判定与打码自愈通知。"""
         error_str = str(error)
-        if isinstance(error, (AngularSubmissionUncertain, AngularRpcRejected, AsyncQueueExpired)) or is_native_session_error(error):
+        if isinstance(error, (AngularSubmissionUncertain, AngularRpcRejected, AngularImageTaskFailed, AsyncQueueExpired)) or is_native_session_error(error):
             return False
         if is_media_traffic_error(error_str):
             if str(getattr(config, "captcha_method", "") or "").strip().lower() == "native_cdp":

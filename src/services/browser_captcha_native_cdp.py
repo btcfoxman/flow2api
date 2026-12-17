@@ -1443,6 +1443,20 @@ class NativeCdpAccountBrowser:
                             raise AngularSubmissionUncertain("Flow launch result is unconfirmed; automatic resubmission is disabled",
                                                              diagnostics=rpc_diagnostics) from None
                         raise
+                if method.upper() == "GET" and url.startswith("https://flow.google.com/asb/"):
+                    from .flow_async_image import image_download_expression
+                    result = await self._evaluate(
+                        session_id, image_download_expression(url, timeout),
+                        await_promise=True, timeout=timeout + 5,
+                    )
+                    if not isinstance(result, dict) or result.get("error") or not result.get("base64"):
+                        # Do not include URLs or upstream response bodies in errors.
+                        diagnostic = {key: result[key] for key in ("stage", "bytes", "timedOut", "elapsed_ms", "status")
+                                      if isinstance(result, dict) and key in result}
+                        raise AngularProtocolError("Flow authenticated image download failed", diagnostics=diagnostic)
+                    self.last_error = None
+                    self.last_upstream_error = None
+                    return result
                 if url == f"https://flow.google.com/upload/v1/flow/upload/video/{quote(str(project_id), safe='')}":
                     uploaded = await self._upload_flow_video(session_id, url, json_data or {}, timeout)
                     self.last_error = None

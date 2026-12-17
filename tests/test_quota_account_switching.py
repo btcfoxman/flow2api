@@ -144,6 +144,22 @@ class QuotaAccountSwitchingTests(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(chunks[-1])
         self.assertEqual(payload["choices"][0]["finish_reason"], "stop")
 
+    async def test_accepted_image_quota_failure_does_not_switch_or_submit_again(self):
+        from src.services.flow_async_image import AngularImageTaskFailed
+        handler, _, exclusions = self._make_handler(quota_token_ids=set())
+
+        async def accepted_image(*args, **kwargs):
+            kwargs["response_state"]["submitted_image_task"] = {"media_id": "accepted-image", "accepted": True}
+            raise AngularImageTaskFailed("PUBLIC_ERROR_USER_QUOTA_REACHED")
+            yield
+
+        handler._handle_image_generation = accepted_image
+        chunks = [chunk async for chunk in handler.handle_generation(
+            model="gemini-3.0-pro-image-landscape", prompt="fixture", stream=False)]
+        self.assertTrue(chunks)
+        self.assertEqual(exclusions, [set()])
+        handler.token_manager.mark_quota_exhausted.assert_not_awaited()
+
     async def test_stops_after_two_switches_and_never_uses_fourth_account(self):
         handler, attempted, exclusions = self._make_handler(
             quota_token_ids={1, 2, 3, 4},

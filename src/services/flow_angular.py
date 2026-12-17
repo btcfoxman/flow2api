@@ -47,9 +47,9 @@ class AngularRpcRejected(AngularProtocolError):
 
 
 VIDEO_GENERATION_RPC_IDS = frozenset({"YhhmEf", "eb1hJf", "MZZa6b", "jIps6", "nprQif"})
-GENERATION_RPC_IDS = VIDEO_GENERATION_RPC_IDS | {"ogiZ0b", "SPrCad"}
+GENERATION_RPC_IDS = VIDEO_GENERATION_RPC_IDS | {"ogiZ0b", "Z9cAtf", "SPrCad"}
 MUTATING_RPC_IDS = GENERATION_RPC_IDS | {"jHPbke", "maseQ"}
-RPC_IDS = MUTATING_RPC_IDS | {"jwpduf", "as29s", "ngNC2", "UpteDb", "nzlxg"}
+RPC_IDS = MUTATING_RPC_IDS | {"jwpduf", "as29s", "iFxMud", "ngNC2", "UpteDb", "nzlxg"}
 IMAGE_MODELS = frozenset({"GEM_PIX_2", "NARWHAL", "BELUGA", "BELUGA_THINKING_MED", "HARBOR_SEAL"})
 IMAGE_UPSAMPLE_RESOLUTIONS = {
     "UPSAMPLE_IMAGE_RESOLUTION_2K": 1,
@@ -543,19 +543,68 @@ def media_candidate_shapes(payload, project_id):
     return candidates
 
 
+def verified_video_download_url(value, media_id=None):
+    """Original video URLs returned by GetMedia without FIFE context."""
+    if not isinstance(value, str):
+        return False
+    try:
+        url = urlsplit(value)
+        query = dict(parse_qsl(url.query))
+        if url.scheme != "https" or url.fragment or url.username or url.password:
+            return False
+        return (url.netloc == "flow-content.google"
+                and (url.path == "/video/" + quote(media_id, safe="") if media_id is not None
+                     else bool(re.fullmatch(r"/video/[A-Za-z0-9_-]+", url.path)))
+                and all(query.get(k) for k in ("Expires", "KeyName", "Signature")))
+    except (TypeError, ValueError):
+        return False
+
+
+def signed_video_download_url(media):
+    """Prefer the official original-download field, then legacy signed video."""
+    video = media[7] if len(media) > 7 else None
+    if not isinstance(video, list):
+        return None
+    # VideoUrls direct/proxied variants contain [video, poster]. The second
+    # URL is a signed GCS JPEG, not an original-video download.
+    for variant in (1, 2):
+        try:
+            candidate = video[5][variant][0]
+        except (IndexError, TypeError):
+            continue
+        if verified_video_download_url(candidate, media[0]):
+            return candidate
+    try:
+        candidate = video[0][8]
+    except (IndexError, TypeError):
+        return None
+    return candidate if verified_video_download_url(candidate, media[0]) else None
+
+
 def signed_video_url(media):
     # Observed video rendition URL: media[7][0][8]. Never synthesize the
     # unsigned /video/{id} URL: it returns 403 even after successful generation.
     video = media[7] if len(media) > 7 else None
-    renditions = video if isinstance(video, list) else []
-    for rendition in renditions:
-        if not isinstance(rendition, list) or len(rendition) <= 8 or not isinstance(rendition[8], str):
+    if not isinstance(video, list):
+        return None
+    # Current GetMedia (as29s, media context [1]) returns FIFE at video[5][0].
+    # Only these schema fields are video results; don't recursively pick a
+    # thumbnail, input video, or unrelated URL from the response.
+    candidates = []
+    for outer, inner in ((5, 0), (0, 8)):
+        if len(video) > outer and isinstance(video[outer], list) and len(video[outer]) > inner:
+            candidates.append(video[outer][inner])
+    for candidate in candidates:
+        if not isinstance(candidate, str):
             continue
-        url = urlsplit(rendition[8])
+        url = urlsplit(candidate)
+        if (verified_image_url(candidate, "")
+                and re.fullmatch(r"lh[1-6]\.googleusercontent\.com", url.netloc)):
+            return candidate
         if (url.scheme == "https" and url.netloc == "flow-content.google"
                 and url.path == "/video/" + quote(media[0], safe="")
                 and {"Expires", "KeyName", "Signature"} <= {key for key, _ in parse_qsl(url.query)}):
-            return rendition[8]
+            return candidate
     return None
 
 
@@ -593,7 +642,7 @@ def video_operations(payload, *, token_id, project_id, expected_ids=None):
                     operation["error"]["message"] = detail['public_error']
         if code == 3:
             operation["metadata"] = {"video": {"mediaGenerationId": media_id}}
-            video_url = signed_video_url(media)
+            video_url = signed_video_download_url(media) or signed_video_url(media)
             if video_url:
                 operation["metadata"]["video"]["fifeUrl"] = video_url
         operations.append({"operation": operation, "mediaName": media_id, "projectId": project_id,
@@ -659,6 +708,28 @@ def build_image_rpc(rest):
     return "ogiZ0b", [None,[entry],1,ctx,[batch]]
 
 
+def verified_image_url(url, media_id):
+    """Allow observed output hosts, only after binding the enclosing media row.
+
+    Current /asb/ URLs use an opaque CDN path rather than a media UUID and
+    Expires/Signature query. The project/workflow/media binding remains required.
+    """
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or parsed.fragment:
+        return False
+    if (re.fullmatch(r"lh[1-6]\.googleusercontent\.com", parsed.netloc)
+            and parsed.path.startswith("/asb/") and len(parsed.path) > len("/asb/")):
+        return True
+    return (parsed.netloc == "flow-content.google"
+            and parsed.path == "/image/" + quote(media_id, safe="")
+            and {"Expires", "KeyName", "Signature"} <= {k for k, _ in parse_qsl(parsed.query)})
+
+
 def image_result(payload, project_id):
     """Translate the captured synchronous image response, preserving signed URLs."""
     if (not isinstance(payload,list) or len(payload) < 2
@@ -673,12 +744,7 @@ def image_result(payload, project_id):
             raise AngularSubmissionUncertain("Flow image project binding is unconfirmed")
         try:
             url = row[6][0][13]
-            if not isinstance(url, str):
-                raise ValueError()
-            parsed = urlsplit(url)
-            if (parsed.scheme != "https" or parsed.netloc != "flow-content.google"
-                    or parsed.path != "/image/" + quote(row[0],safe="")
-                    or not {"Expires","KeyName","Signature"} <= {k for k,_ in parse_qsl(parsed.query)}):
+            if not verified_image_url(url, row[0]):
                 raise ValueError()
         except (IndexError,TypeError,ValueError):
             raise AngularSubmissionUncertain("Flow image result URL is unconfirmed") from None

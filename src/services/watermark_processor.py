@@ -98,9 +98,27 @@ class WatermarkProcessor:
         watermark: bool,
         file_cache,
         public_base_url: str,
+        input_filename: str = None,
     ) -> str:
         if not url:
             return url
+        if input_filename is not None:
+            # Authenticated FIFE results have already been downloaded through
+            # their owner. A local filename must not bypass watermark policy.
+            input_path = Path(file_cache.cache_dir) / input_filename
+            if Path(input_filename).name != input_filename or not input_path.is_file():
+                raise ResultStorageError("video_processing_input_invalid")
+            if watermark:
+                return f"{public_base_url.rstrip('/')}/tmp/{input_filename}"
+            try:
+                self._s3_uploader.ensure_available()
+                return await self._process_local_video(input_path)
+            except ResultStorageError:
+                raise
+            except Exception:
+                # A private FIFE URL is a poster/authenticated asset, never a
+                # usable fallback for a processing or mandatory upload failure.
+                raise ResultStorageError("video_processing_or_transfer_failed") from None
         if watermark:
             if rewrite_result_url(url, config.result_storage_config["result_url_rewrite_map"]) != url:
                 return url
@@ -145,6 +163,9 @@ class WatermarkProcessor:
             )
             input_filename = await file_cache.download_and_cache(url, "video")
         input_path = Path(file_cache.cache_dir) / input_filename
+        return await self._process_local_video(input_path)
+
+    async def _process_local_video(self, input_path: Path) -> str:
         output_path = self._build_output_path(input_path)
 
         if output_path.exists() and output_path.stat().st_size > 0:

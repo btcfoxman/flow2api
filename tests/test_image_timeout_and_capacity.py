@@ -16,7 +16,8 @@ def test_all_model_variants_default_to_medium(family):
 
 
 @pytest.mark.asyncio
-async def test_native_request_uses_generation_budget_and_never_replays_unknown_post():
+@pytest.mark.parametrize('model', ['BELUGA_THINKING_MED', 'GEM_PIX_2'])
+async def test_native_request_uses_generation_budget_and_never_replays_unknown_post(model):
     client = FlowClient(None)
     client._flow_submission_account=AsyncMock(return_value=1)
     client._make_request=AsyncMock()
@@ -24,9 +25,10 @@ async def test_native_request_uses_generation_budget_and_never_replays_unknown_p
     service=SimpleNamespace(fetch_json=AsyncMock(side_effect=AngularSubmissionUncertain('unknown')))
     cfg=SimpleNamespace(flow_image_request_timeout=40,image_timeout=300,
         flow_image_timeout_retry_count=3,flow_image_timeout_retry_delay=1,captcha_method='native_cdp')
-    body={'requests':[{'imageModelName':'BELUGA_THINKING_MED'}],'clientContext':{'projectId':'project'}}
+    body={'requests':[{'imageModelName':model}],'clientContext':{'projectId':'project'}}
     with patch('src.services.flow_client.config',cfg), \
          patch('src.services.flow_client.build_image_rpc',return_value=('ogiZ0b',[])), \
+         patch('src.services.flow_client.build_async_image_rpc',return_value=('Z9cAtf',[])), \
          patch('src.services.browser_captcha_native_cdp.BrowserCaptchaService.get_instance',AsyncMock(return_value=service)):
         with pytest.raises(AngularSubmissionUncertain):
             await client._make_image_generation_request('unused',body,'unused',token_id=1)
