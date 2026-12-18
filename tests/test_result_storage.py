@@ -242,7 +242,8 @@ async def test_watermark_output_forced_upload_with_global_transfer_off(setup_sto
 
 
 @pytest.mark.asyncio
-async def test_processed_video_upload_failure_cannot_fallback_with_transfer_off(setup_storage):
+async def test_processed_video_upload_failure_cannot_fallback_with_transfer_off(setup_storage, monkeypatch):
+    monkeypatch.setattr('src.services.watermark_processor.validate_video_file', AsyncMock())
     storage, center, directory = setup_storage
     config._config['watermark']['result_transfer_enabled'] = False
     center.fail_put = True

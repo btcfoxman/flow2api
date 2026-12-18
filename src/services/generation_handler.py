@@ -3784,12 +3784,15 @@ class GenerationHandler:
                 last_poll_error = e
                 if isinstance(e, ResultStorageError):
                     # Delivery retries happen in storage; never poll/regenerate or blame the account.
+                    debug_logger.log_runtime_event("video_result_delivery_failed", token_id=token.id,
+                                                   stage="result_delivery", reason=e.reason)
                     await self._fail_video_task(operations, str(e))
                     self._mark_generation_failed(generation_result, str(e), status_code=502)
                     if isinstance(generation_result, dict):
                         generation_result["account_error_exempt"] = True
                     await self._finalize_async_video_result_log(request_log_state, token_id=token.id,
-                        response_data={"status": "failed", "error": str(e), "delivery_error": e.reason},
+                        response_data={"status": "failed", "error": str(e), "delivery_error": e.reason,
+                                       "video_download": response_state.get("video_download", {})},
                         status_code=502, status_text="result_transfer_failed", progress=100)
                     yield self._create_error_response(str(e), status_code=502, error_code="result_transfer_failed")
                     return

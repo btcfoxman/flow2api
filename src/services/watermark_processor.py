@@ -2,6 +2,9 @@
 
 import asyncio
 import os
+import re
+import signal
+import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -10,6 +13,7 @@ from ..core.result_urls import rewrite_result_url
 from ..core.logger import debug_logger
 from .s3_uploader import S3Uploader
 from .s3_center import ResultStorageError
+from .flow_video_download import validate_video_file
 
 
 FLOW_GOOGLE_ORIGIN = "https://flow-content.google"
@@ -168,13 +172,17 @@ class WatermarkProcessor:
     async def _process_local_video(self, input_path: Path) -> str:
         output_path = self._build_output_path(input_path)
 
-        if output_path.exists() and output_path.stat().st_size > 0:
-            return await self._upload_processed_video(output_path)
-
         async with self._semaphore:
-            if output_path.exists() and output_path.stat().st_size > 0:
-                return await self._upload_processed_video(output_path)
-            await self._run_gwt_video(input_path=input_path, output_path=output_path)
+            valid_cached_output = False
+            if output_path.exists():
+                try:
+                    await validate_video_file(output_path)
+                    valid_cached_output = True
+                except Exception:
+                    # An interrupted older process may have left an MP4 header.
+                    output_path.unlink(missing_ok=True)
+            if not valid_cached_output:
+                await self._run_gwt_video(input_path=input_path, output_path=output_path)
 
         return await self._upload_processed_video(output_path)
 
@@ -188,35 +196,67 @@ class WatermarkProcessor:
             or getattr(config, "gwt_video_command", "")
             or "gwt-video"
         )
-        args = [
-            command,
-            "--no-banner",
-            "--quiet",
-            "--veo",
-            "--force",
-            "-i",
-            str(input_path),
-            "-o",
-            str(output_path),
-        ]
+        temporary = output_path.with_name(f"{output_path.stem}.{uuid.uuid4().hex}.partial.mp4")
         debug_logger.log_info(f"[GWT] queue processing: {input_path.name}")
         try:
-            process = await asyncio.create_subprocess_exec(
-                *args,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await process.communicate()
+            for legacy in (False, True):
+                # GWT 0.6.5's default --veo now detects the Gemini 3.5 mark.
+                # Only its explicit profile-mismatch response permits legacy
+                # processing. Generic decode/encoder errors must remain errors.
+                args = [command, "--no-banner", "--quiet", "--veo"]
+                args += ["--legacy", "--cpu"] if legacy else ["--force"]
+                args += ["-i", str(input_path), "-o", str(temporary)]
+                code, stdout, stderr = await self._execute_gwt(args)
+                message = re.sub(r"\x1b\[[0-9;]*m", "", (stdout + stderr).decode("utf-8", errors="replace"))
+                if code == 0:
+                    try:
+                        await validate_video_file(temporary)
+                    except Exception:
+                        raise ResultStorageError("video_processing_output_invalid") from None
+                    temporary.replace(output_path)
+                    debug_logger.log_runtime_event("video_postprocessing_completed", stage="watermark",
+                                                   reason="legacy" if legacy else "current")
+                    return
+                temporary.unlink(missing_ok=True)
+                if not legacy and self._needs_legacy_profile(code, message):
+                    debug_logger.log_runtime_event("video_postprocessing_profile_fallback", stage="watermark",
+                                                   reason="legacy_profile_required", status_code=code)
+                    continue
+                debug_logger.log_runtime_event("video_postprocessing_failed", stage="watermark",
+                                               reason="legacy" if legacy else "current", status_code=code)
+                raise ResultStorageError("video_processing_failed")
         except FileNotFoundError as exc:
-            raise RuntimeError(f"gwt-video not found: {command}") from exc
+            raise ResultStorageError("video_processor_unavailable") from exc
+        finally:
+            temporary.unlink(missing_ok=True)
 
-        if process.returncode != 0:
-            message = (stderr or stdout or b"").decode("utf-8", errors="ignore").strip()
-            raise RuntimeError(f"gwt-video failed: {message or process.returncode}")
-        if not output_path.exists() or output_path.stat().st_size <= 0:
-            raise RuntimeError("gwt-video did not produce an output file")
+    @staticmethod
+    def _needs_legacy_profile(code: int, message: str) -> bool:
+        return (code == 1 and "[SKIP]" in message
+                and "no Gemini 3.5 diamond detected" in message
+                and "try --legacy" in message
+                and "[ERROR]" not in message)
 
-        debug_logger.log_info(f"[GWT] processed video: {output_path.name}")
+    async def _execute_gwt(self, args):
+        process = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            **({"start_new_session": True} if os.name != "nt" else {}),
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=300)
+            return process.returncode, stdout, stderr
+        except asyncio.TimeoutError:
+            raise ResultStorageError("video_processing_timeout") from None
+        finally:
+            if process.returncode is None:
+                try:
+                    if os.name != "nt":
+                        os.killpg(process.pid, signal.SIGKILL)
+                    else:
+                        process.kill()
+                except ProcessLookupError:
+                    pass
+                await process.communicate()
 
     async def _upload_processed_video(self, output_path: Path) -> str:
         debug_logger.log_info(f"[GWT] uploading processed video to S3: {output_path.name}")
