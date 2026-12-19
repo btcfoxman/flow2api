@@ -310,7 +310,8 @@ async def test_config_migration_and_masked_partial_admin_update(tmp_path, monkey
     await db.init_config_from_toml({}, is_first_startup=True)
     # Simulate the previous release schema; migration must preserve classic credentials.
     new_fields = ('result_transfer_enabled', 'result_url_rewrite_map', 's3_backend', 's3_center_api_base',
-                  's3_center_token', 's3_center_bucket', 's3_center_prefix')
+                  's3_center_token', 's3_center_bucket', 's3_center_prefix',
+                  'gwt_image_enabled', 'gwt_image_command', 'gwt_image_concurrency')
     await db.update_watermark_config(s3_access_key='old-access', s3_secret_key='old-secret', s3_bucket='legacy')
     async with db._connect(write=True) as connection:
         for name in new_fields:
@@ -319,6 +320,7 @@ async def test_config_migration_and_masked_partial_admin_update(tmp_path, monkey
     await db.check_and_migrate_db({})
     current = await db.get_watermark_config()
     assert current.s3_secret_key == 'old-secret' and not current.result_transfer_enabled
+    assert not current.gwt_image_enabled and current.gwt_image_concurrency == 2
     monkeypatch.setattr(admin, 'db', db)
     monkeypatch.setattr(db, 'reload_config_to_memory', AsyncMock())
     monkeypatch.setattr(admin, '_sync_runtime_watermark_config', lambda: None)
@@ -332,6 +334,11 @@ async def test_config_migration_and_masked_partial_admin_update(tmp_path, monkey
     current = await db.get_watermark_config()
     assert current.s3_secret_key == 'old-secret' and current.s3_center_token == 'new-secret'
     assert current.s3_backend == 's3_center'
+    await admin.update_watermark_config(admin.WatermarkConfigRequest(
+        gwt_image_enabled=True, gwt_image_concurrency=3), token='admin')
+    current = await db.get_watermark_config()
+    assert current.gwt_image_enabled and current.gwt_image_concurrency == 3
+    assert current.s3_center_token == 'new-secret' and current.s3_secret_key == 'old-secret'
 
 
 @pytest.mark.asyncio

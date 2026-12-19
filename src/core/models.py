@@ -176,12 +176,15 @@ class CacheConfig(BaseModel):
 
 
 class WatermarkConfig(BaseModel):
-    """Video watermark and S3 upload configuration"""
+    """Image/video watermark and S3 upload configuration"""
 
     id: int = 1
     flow_content_proxy_base: str = "https://file-vercel-fl-go.aiid.edu.kg"
     gwt_video_command: str = "/app/bin/gwt-video"
     gwt_video_concurrency: int = 1
+    gwt_image_enabled: bool = False
+    gwt_image_command: str = ""
+    gwt_image_concurrency: int = 2
     s3_enabled: bool = False
     s3_endpoint: str = ""
     s3_region: str = "auto"

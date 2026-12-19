@@ -553,6 +553,22 @@ class Config:
         return bool(self._config.get("watermark", {}).get("s3_enabled", False))
 
     @property
+    def gwt_image_enabled(self) -> bool:
+        value = self._config.get("watermark", {}).get("gwt_image_enabled", False)
+        return str(value).lower() in {"true", "1", "yes"}
+
+    @property
+    def gwt_image_command(self) -> str:
+        return str(self._config.get("watermark", {}).get("gwt_image_command", "") or self.gwt_video_command).strip()
+
+    @property
+    def gwt_image_concurrency(self) -> int:
+        try:
+            return max(1, min(16, int(self._config.get("watermark", {}).get("gwt_image_concurrency", 2))))
+        except (TypeError, ValueError):
+            return 2
+
+    @property
     def watermark_s3_endpoint(self) -> str:
         return self._config.get("watermark", {}).get("s3_endpoint", "")
 

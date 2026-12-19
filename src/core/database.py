@@ -292,7 +292,8 @@ class Database:
                 s3_acl,
             ))
             for name in ("result_transfer_enabled", "result_url_rewrite_map", "s3_backend", "s3_center_api_base",
-                         "s3_center_token", "s3_center_bucket", "s3_center_prefix"):
+                         "s3_center_token", "s3_center_bucket", "s3_center_prefix",
+                         "gwt_image_enabled", "gwt_image_command", "gwt_image_concurrency"):
                 if name in watermark_config:
                     await db.execute(f"UPDATE watermark_config SET {name}=? WHERE id=1", (watermark_config[name],))
 
@@ -484,6 +485,9 @@ class Database:
                         flow_content_proxy_base TEXT DEFAULT 'https://file-vercel-fl-go.aiid.edu.kg',
                         gwt_video_command TEXT DEFAULT '/app/bin/gwt-video',
                         gwt_video_concurrency INTEGER DEFAULT 1,
+                        gwt_image_enabled BOOLEAN DEFAULT 0,
+                        gwt_image_command TEXT DEFAULT '',
+                        gwt_image_concurrency INTEGER DEFAULT 2,
                         result_transfer_enabled BOOLEAN DEFAULT 0,
                         result_url_rewrite_map TEXT DEFAULT '{}',
                         s3_backend TEXT DEFAULT 's3',
@@ -867,6 +871,9 @@ class Database:
                     ("flow_content_proxy_base", "TEXT DEFAULT 'https://file-vercel-fl-go.aiid.edu.kg'"),
                     ("gwt_video_command", "TEXT DEFAULT '/app/bin/gwt-video'"),
                     ("gwt_video_concurrency", "INTEGER DEFAULT 1"),
+                    ("gwt_image_enabled", "BOOLEAN DEFAULT 0"),
+                    ("gwt_image_command", "TEXT DEFAULT ''"),
+                    ("gwt_image_concurrency", "INTEGER DEFAULT 2"),
                     ("s3_enabled", "BOOLEAN DEFAULT 0"),
                     ("s3_endpoint", "TEXT DEFAULT ''"),
                     ("s3_region", "TEXT DEFAULT 'auto'"),
@@ -1142,6 +1149,9 @@ class Database:
                     flow_content_proxy_base TEXT DEFAULT 'https://file-vercel-fl-go.aiid.edu.kg',
                     gwt_video_command TEXT DEFAULT '/app/bin/gwt-video',
                     gwt_video_concurrency INTEGER DEFAULT 1,
+                    gwt_image_enabled BOOLEAN DEFAULT 0,
+                    gwt_image_command TEXT DEFAULT '',
+                    gwt_image_concurrency INTEGER DEFAULT 2,
                     result_transfer_enabled BOOLEAN DEFAULT 0,
                     result_url_rewrite_map TEXT DEFAULT '{}',
                     s3_backend TEXT DEFAULT 's3',

@@ -440,6 +440,23 @@
                     </div>
                     <div class="space-y-4 flex-1">
                         <div class="grid gap-4 lg:grid-cols-2">
+                            <div class="lg:col-span-2">
+                                <label class="inline-flex items-center gap-2 cursor-pointer">
+                                    <input type="checkbox" id="cfgGwtImageEnabled" class="h-4 w-4 rounded border-input">
+                                    <span class="text-sm font-medium">检测并去除图片可见水印</span>
+                                </label>
+                                <p class="text-xs text-muted-foreground mt-1">同步、异步图片均在返回或转存前处理；检测不到水印时保留原图。仅处理可见角标。</p>
+                            </div>
+                            <div>
+                                <label class="text-sm font-medium mb-2 block">图片水印工具路径</label>
+                                <input id="cfgGwtImageCommand" type="text" class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" placeholder="留空复用 gwt-video">
+                                <p class="text-xs text-muted-foreground mt-1">使用支持区域检测的 GeminiWatermarkTool；当前 gwt-video 也支持图片。</p>
+                            </div>
+                            <div>
+                                <label class="text-sm font-medium mb-2 block">图片水印处理并发</label>
+                                <input id="cfgGwtImageConcurrency" type="number" min="1" max="16" value="2" class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
+                                <p class="text-xs text-muted-foreground mt-1">默认 2，范围 1–16；独立于图片生成并发。</p>
+                            </div>
                             <div>
                                 <label class="text-sm font-medium mb-2 block">Flow 链接代理域名</label>
                                 <input id="cfgFlowContentProxyBase" type="text" class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" placeholder="https://file-vercel-fl-go.aiid.edu.kg">
@@ -1260,6 +1277,9 @@
             $('cfgResultUrlRewriteMap').disabled=$('cfgResultTransferEnabled').checked;
         },
         loadResultStorageFields=c=>{
+            $('cfgGwtImageEnabled').checked=!!c.gwt_image_enabled;
+            $('cfgGwtImageCommand').value=c.gwt_image_command||'';
+            $('cfgGwtImageConcurrency').value=c.gwt_image_concurrency??2;
             $('cfgResultTransferEnabled').checked=!!c.result_transfer_enabled;
             $('cfgS3Backend').value=c.s3_backend||'s3';
             $('cfgS3CenterApiBase').value=c.s3_center_api_base||'';
@@ -1272,6 +1292,9 @@
             toggleResultStorageFields();
         },
         resultStoragePayload=()=>({
+            gwt_image_enabled:$('cfgGwtImageEnabled').checked,
+            gwt_image_command:$('cfgGwtImageCommand').value.trim(),
+            gwt_image_concurrency:Number($('cfgGwtImageConcurrency').value),
             result_transfer_enabled:$('cfgResultTransferEnabled').checked,
             result_url_rewrite_map:$('cfgResultUrlRewriteMap').value.trim()||'{}',
             s3_backend:$('cfgS3Backend').value,

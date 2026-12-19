@@ -46,6 +46,7 @@ from ..core.account_tiers import (
 )
 from .file_cache import FileCache
 from .watermark_processor import WatermarkProcessor
+from .image_watermark_processor import ImageWatermarkProcessor
 from .result_storage import ResultStorage
 from .s3_center import ResultStorageError
 from ..core.result_urls import rewrite_result_url
@@ -1285,6 +1286,7 @@ class GenerationHandler:
         )
         self.result_storage = ResultStorage(db, self.file_cache)
         self.watermark_processor = WatermarkProcessor(self.result_storage)
+        self.image_watermark_processor = ImageWatermarkProcessor(self.file_cache)
         self._background_tasks: Set[asyncio.Task] = set()
 
     def _spawn_background_task(self, coro: Any) -> asyncio.Task:
@@ -1295,6 +1297,10 @@ class GenerationHandler:
         return task
 
     async def _deliver_result(self, url, media_type, response_state):
+        if media_type == "image" and getattr(config, "gwt_image_enabled", False):
+            url = await self.image_watermark_processor.prepare(
+                url, self._get_base_url(response_state), response_state.setdefault("image_watermark", {})
+            )
         settings = getattr(config, "result_storage_config", {})
         if not settings.get("result_transfer_enabled") and settings.get("result_url_rewrite_map", "{}").strip() in {"", "{}"}:
             return url
@@ -1946,6 +1952,8 @@ class GenerationHandler:
                 response_data["url"] = response_state["url"]
             if response_state.get("generated_assets"):
                 response_data["generated_assets"] = response_state["generated_assets"]
+            if response_state.get("image_watermark"):
+                response_data["image_watermark"] = response_state["image_watermark"]
             image_perf = perf_trace.get("image_generation", {}) if isinstance(perf_trace, dict) else {}
             video_perf = perf_trace.get("video_generation", {}) if isinstance(perf_trace, dict) else {}
             debug_logger.log_info(
@@ -2167,6 +2175,8 @@ class GenerationHandler:
                 request_operation if generation_type else "generate_unknown",
                 request_payload if 'request_payload' in locals() else {"model": model},
                 {"error": error_msg, "performance": perf_trace,
+                 **({"delivery_error": e.reason} if isinstance(e, ResultStorageError) else {}),
+                 **({"image_watermark": response_state["image_watermark"]} if response_state.get("image_watermark") else {}),
                  **({"internal_failure": e.diagnostic()} if isinstance(e, NativeSessionError) else {}),
                  **({"rpc_diagnostic": e.diagnostics} if isinstance(e, AngularProtocolError) else {})},
                 response_status_code,
@@ -2213,6 +2223,10 @@ class GenerationHandler:
 
         if response_state is None:
             response_state = self._create_response_state()
+
+        if getattr(config, "gwt_image_enabled", False):
+            # Fail an invalid installation before spending upstream image credits.
+            await self.image_watermark_processor.ensure_available()
 
         image_trace: Optional[Dict[str, Any]] = None
         if isinstance(perf_trace, dict):
@@ -2409,6 +2423,8 @@ class GenerationHandler:
                                     image_trace["upsample_ms"] = int((time.time() - upsample_started_at) * 1000)
                                 return
                             except Exception as e:
+                                if isinstance(e, ResultStorageError):
+                                    raise
                                 if getattr(config, "result_storage_config", {}).get("result_transfer_enabled"):
                                     raise ResultStorageError("image_transfer_failed") from None
                                 debug_logger.log_error(f"Failed to cache {resolution_name} image: {str(e)}")

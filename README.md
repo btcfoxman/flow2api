@@ -582,3 +582,11 @@ curl -X POST "http://localhost:4020/v1/videos/remove-watermark" \
 ```
 
 该接口只接受 `https://flow-content.google`、`https://aiid.edu.kg`、`aiid.edu.kg` 的 HTTPS 子域名，或管理端已配置的 Flow 内容代理域名。调用前必须正确配置 `gwt-video` 和 S3。
+
+### 图片可见水印处理
+
+管理页「水印与 S3」提供独立的「检测并去除图片可见水印」开关，默认关闭。启用后，同步及异步图片结果在最终尺寸生成完成后统一检测，处理后的文件再按原配置转存到 S3 / S3 Center；未开启转存时返回本地缓存链接。视频处理配置保持独立。
+
+使用 [GeminiWatermarkTool](https://github.com/allenk/GeminiWatermarkTool) 的图片模式，已验证 `gwt-video 0.6.5` 与 `gwt-mini 0.3.2`。图片工具路径留空时复用现有 `gwt-video`。仅在右下角限定区域进行匹配，置信度至少 65% 才处理，不使用强制去水印参数；检测不到水印时保留原文件字节。透明、动画或带旋转方向的图片保留原文件。处理后的 PNG 必须尺寸不变、修改范围处于检测区域内才可返回。
+
+图片处理默认并发 2，可调整为 1–16，独立于生成并发；单次工具执行最多 90 秒。工具异常保留原文件并返回结果处理失败，不会重新生成或处罚账号。请求日志中的 `image_watermark` 记录处理/跳过状态、排队及总耗时，`delivery_error` 记录内部错误类别。自动检测可能漏检其他水印样式，可通过开关关闭；该功能只处理可见角标。

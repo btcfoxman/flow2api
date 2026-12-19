@@ -678,6 +678,9 @@ class WatermarkConfigRequest(BaseModel):
     flow_content_proxy_base: Optional[str] = None
     gwt_video_command: Optional[str] = None
     gwt_video_concurrency: Optional[int] = None
+    gwt_image_enabled: Optional[bool] = None
+    gwt_image_command: Optional[str] = None
+    gwt_image_concurrency: Optional[int] = None
     s3_enabled: Optional[bool] = None
     s3_endpoint: Optional[str] = None
     s3_region: Optional[str] = None
@@ -2036,6 +2039,9 @@ async def get_watermark_config(token: str = Depends(verify_admin_token)):
             "flow_content_proxy_base": watermark_config.flow_content_proxy_base or "",
             "gwt_video_command": watermark_config.gwt_video_command or "",
             "gwt_video_concurrency": watermark_config.gwt_video_concurrency,
+            "gwt_image_enabled": watermark_config.gwt_image_enabled,
+            "gwt_image_command": watermark_config.gwt_image_command,
+            "gwt_image_concurrency": watermark_config.gwt_image_concurrency,
             "s3_enabled": watermark_config.s3_enabled,
             "s3_endpoint": watermark_config.s3_endpoint or "",
             "s3_region": watermark_config.s3_region or "auto",
@@ -2083,6 +2089,9 @@ async def update_watermark_config(
             raise HTTPException(status_code=400, detail="S3 Center API URL must not contain credentials, query or fragment")
     if not 1 <= values["gwt_video_concurrency"] <= 16:
         raise HTTPException(status_code=400, detail="gwt-video concurrency must be between 1 and 16")
+    if not 1 <= values["gwt_image_concurrency"] <= 16:
+        raise HTTPException(status_code=400, detail="image watermark concurrency must be between 1 and 16")
+    values["gwt_image_command"] = values["gwt_image_command"].strip()
     if values["s3_backend"] not in {"s3", "s3_center"}:
         raise HTTPException(status_code=400, detail="Unsupported storage backend")
     if any(part in {".", ".."} for part in values["s3_center_prefix"].strip("/").split("/")):
