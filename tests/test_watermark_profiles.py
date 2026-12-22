@@ -13,7 +13,7 @@ SKIP = b'[SKIP] video.mp4: no Gemini 3.5 diamond detected at 720x1280 (auto mode
 
 
 @pytest.mark.asyncio
-async def test_current_profile_skip_retries_only_legacy_and_uploads_validated_result(tmp_path, monkeypatch):
+async def test_no_mark_preserves_original_bytes_and_uploads_without_legacy_retry(tmp_path, monkeypatch):
     source = tmp_path / 'video.mp4'
     source.write_bytes(b'original')
     storage = SimpleNamespace(upload_file=AsyncMock(return_value='https://result.example/video.mp4'))
@@ -23,21 +23,18 @@ async def test_current_profile_skip_retries_only_legacy_and_uploads_validated_re
         calls.append(args)
         destination = Path(args[args.index('-o') + 1])
         assert destination != source and destination.name.endswith('.partial.mp4')
-        if len(calls) == 1:
-            destination.write_bytes(b'partial header')
-            return 1, SKIP, b'vkCreateInstance failed -9'
-        assert not destination.exists()
-        assert '--legacy' in args and '--cpu' in args and '--force' not in args
-        destination.write_bytes(b'validated video')
-        return 0, b'[OK]', b''
+        assert '--legacy' not in args and '--force' not in args
+        assert '--cpu' in args and args[args.index('--mark')+1] == 'auto'
+        destination.write_bytes(b'partial header')
+        return 1, SKIP, b''
     processor._execute_gwt = execute
     validate = AsyncMock()
     monkeypatch.setattr(module, 'validate_video_file', validate)
     url = await processor._process_local_video(source)
     assert url == 'https://result.example/video.mp4'
-    assert len(calls) == 2 and '--legacy' not in calls[0]
+    assert len(calls) == 1
     validate.assert_awaited_once()
-    assert storage.upload_file.await_args.args[0].read_bytes() == b'validated video'
+    assert storage.upload_file.await_args.args[0].read_bytes() == b'original'
     assert source.read_bytes() == b'original'
     assert not list(tmp_path.glob('*.partial.mp4'))
 
@@ -64,18 +61,18 @@ async def test_real_processing_errors_do_not_trigger_profile_fallback(tmp_path, 
 
 
 @pytest.mark.asyncio
-async def test_legacy_failure_cannot_publish_partial_output(tmp_path, monkeypatch):
+async def test_malformed_skip_cannot_publish_partial_output(tmp_path, monkeypatch):
     processor = module.WatermarkProcessor()
     attempts = 0
     async def execute(args):
         nonlocal attempts
         attempts += 1
         Path(args[args.index('-o')+1]).write_bytes(b'partial')
-        return (1, SKIP, b'') if attempts == 1 else (1, b'[ERROR] decode failed', b'')
+        return (1, SKIP + b'\n[FAIL] decode failed', b'')
     processor._execute_gwt = execute
     with pytest.raises(ResultStorageError):
         await processor._run_gwt_video(input_path=tmp_path/'source.mp4', output_path=tmp_path/'final.mp4')
-    assert attempts == 2 and not list(tmp_path.iterdir())
+    assert attempts == 1 and not list(tmp_path.iterdir())
 
 
 @pytest.mark.asyncio
@@ -94,7 +91,7 @@ async def test_success_exit_requires_video_validation_before_publish(tmp_path, m
 
 @pytest.mark.asyncio
 async def test_invalid_cached_output_is_reprocessed_before_upload(tmp_path, monkeypatch):
-    source, final = tmp_path/'source.mp4', tmp_path/'source.gwt.mp4'
+    source, final = tmp_path/'source.mp4', tmp_path/'source.gwt-auto-v2.mp4'
     source.write_bytes(b'original'); final.write_bytes(b'header only')
     processor = module.WatermarkProcessor(SimpleNamespace(upload_file=AsyncMock(return_value='https://result.example/video.mp4')))
     monkeypatch.setattr(module, 'validate_video_file', AsyncMock(side_effect=ValueError('incomplete')))
@@ -105,6 +102,22 @@ async def test_invalid_cached_output_is_reprocessed_before_upload(tmp_path, monk
     await processor._process_local_video(source)
     processor._run_gwt_video.assert_awaited_once()
     assert final.read_bytes() == b'new validated result'
+
+
+@pytest.mark.asyncio
+async def test_old_forced_cache_is_not_reused(tmp_path, monkeypatch):
+    source = tmp_path / 'source.mp4'
+    source.write_bytes(b'original')
+    old = tmp_path / 'source.gwt.mp4'
+    old.write_bytes(b'old output with negative Veo imprint')
+    storage = SimpleNamespace(upload_file=AsyncMock(return_value='https://result.example/video.mp4'))
+    processor = module.WatermarkProcessor(storage)
+    processor._execute_gwt = AsyncMock(return_value=(1, SKIP, b''))
+    monkeypatch.setattr(module, 'validate_video_file', AsyncMock())
+    await processor._process_local_video(source)
+    processor._execute_gwt.assert_awaited_once()
+    assert storage.upload_file.await_args.args[0].read_bytes() == b'original'
+    assert old.read_bytes() == b'old output with negative Veo imprint'
 
 
 @pytest.mark.asyncio

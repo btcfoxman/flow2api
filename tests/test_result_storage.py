@@ -248,7 +248,7 @@ async def test_processed_video_upload_failure_cannot_fallback_with_transfer_off(
     config._config['watermark']['result_transfer_enabled'] = False
     center.fail_put = True
     (directory / 'video.mp4').write_bytes(b'original')
-    (directory / 'video.gwt.mp4').write_bytes(b'processed')
+    (directory / 'video.gwt-auto-v2.mp4').write_bytes(b'processed')
     storage.file_cache.download_and_cache.return_value = 'video.mp4'
     processor = WatermarkProcessor(storage)
     with pytest.raises(ResultStorageError):

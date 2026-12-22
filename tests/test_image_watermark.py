@@ -66,6 +66,38 @@ async def test_no_mark_preserves_exact_jpeg_and_url(processor):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('safe', [True, False])
+async def test_edge_fallback_only_repairs_verified_region_and_checks_inverse_marks(processor, monkeypatch, safe):
+    from src.services import image_watermark_detector as detector
+    region = (1190, 600, 50, 50)
+    monkeypatch.setattr(detector, 'detect_corner_mark', lambda *a: {'region': region, 'support': .91})
+    monkeypatch.setattr(detector, 'restored_edges_are_safe', lambda *a: safe)
+    calls = []
+    async def execute(args):
+        calls.append(args)
+        if len(calls) == 1:
+            assert '--force' not in args
+            return 1, '[SKIP] Snap confidence too low'
+        assert '--force' in args and '--snap' not in args
+        assert args[args.index('--region')+1] == ','.join(map(str, region))
+        assert '--no-legacy' in args and '--legacy' not in args
+        with Image.open(args[args.index('-i')+1]) as image:
+            image.putpixel((1200, 620), (128, 127, 128))
+            image.save(args[args.index('-o')+1])
+        return 0, '[OK]'
+    processor._execute = AsyncMock(side_effect=execute)
+    state = {}
+    original = 'https://api.example/tmp/source.png'
+    result = await processor.prepare(original, 'https://api.example', state)
+    assert len(calls) == 2
+    assert (result != original) == safe
+    assert state['status'] == ('removed' if safe else 'skipped')
+    if not safe:
+        assert state['reason'] == 'postprocess_quality_rejected'
+        assert not list(processor.file_cache.cache_dir.glob('*.gwt.png'))
+
+
+@pytest.mark.asyncio
 async def test_cache_disabled_still_downloads_and_processes_remote_result(processor):
     processor.file_cache.download_and_cache.return_value = 'source.png'
     async def execute(args):

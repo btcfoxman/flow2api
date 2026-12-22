@@ -160,14 +160,39 @@ class ImageWatermarkProcessor:
                          "--snap-max-size", str(max_size), "--denoise", "ai", "--strength", "120",
                          "-i", str(source), "-o", str(partial)]
                 code, message = await self._execute(args)
+                verified_region = None
                 if code == 1 and "[SKIP]" in message and not any(
                     value in message for value in ("[ERROR]", "[FAIL]", "[FAILED]")
                 ):
-                    diagnostics.update(status="skipped", reason="no_confident_watermark")
-                    return url
+                    # Spatial matching can miss a white star crossing a bright
+                    # background and dark subject. Verify its visible contour
+                    # independently before permitting a tightly bounded repair.
+                    from .image_watermark_detector import detect_corner_mark, restored_edges_are_safe
+                    match = await asyncio.to_thread(detect_corner_mark, source, region)
+                    if match is None:
+                        diagnostics.update(status="skipped", reason="no_confident_watermark")
+                        return url
+                    verified_region = match["region"]
+                    diagnostics.update(detector="verified_edges", edge_support=round(match["support"], 3),
+                                       region=list(verified_region))
+                    partial.unlink(missing_ok=True)
+                    # Force only this independently verified position. Never
+                    # force a guessed/default location or a legacy video mask.
+                    directed = [executable, "--no-banner", "--quiet", "--no-legacy",
+                                "--force", "--region", ",".join(map(str, verified_region)),
+                                "--denoise", "ai", "--strength", "120",
+                                "-i", str(source), "-o", str(partial)]
+                    if cpu:
+                        directed.append("--cpu")
+                    code, message = await self._execute(directed)
                 if code != 0:
                     raise ResultStorageError("image_processing_failed")
                 changed = await asyncio.to_thread(self._validate_output, source, partial, region)
+                if verified_region and not await asyncio.to_thread(
+                    restored_edges_are_safe, source, partial, verified_region
+                ):
+                    diagnostics.update(status="skipped", reason="postprocess_quality_rejected")
+                    return url
                 if not changed:
                     diagnostics.update(status="skipped", reason="unchanged")
                     return url

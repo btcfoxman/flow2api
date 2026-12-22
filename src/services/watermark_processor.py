@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 import signal
+import shutil
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
@@ -188,7 +189,8 @@ class WatermarkProcessor:
 
     def _build_output_path(self, input_path: Path) -> Path:
         suffix = input_path.suffix or ".mp4"
-        return input_path.with_name(f"{input_path.stem}.gwt{suffix}")
+        # Do not reuse files produced by the former forced/legacy policy.
+        return input_path.with_name(f"{input_path.stem}.gwt-auto-v2{suffix}")
 
     async def _run_gwt_video(self, *, input_path: Path, output_path: Path) -> None:
         command = (
@@ -199,43 +201,40 @@ class WatermarkProcessor:
         temporary = output_path.with_name(f"{output_path.stem}.{uuid.uuid4().hex}.partial.mp4")
         debug_logger.log_info(f"[GWT] queue processing: {input_path.name}")
         try:
-            for legacy in (False, True):
-                # GWT 0.6.5's default --veo now detects the Gemini 3.5 mark.
-                # Only its explicit profile-mismatch response permits legacy
-                # processing. Generic decode/encoder errors must remain errors.
-                args = [command, "--no-banner", "--quiet", "--veo"]
-                args += ["--legacy", "--cpu"] if legacy else ["--force"]
-                args += ["-i", str(input_path), "-o", str(temporary)]
-                code, stdout, stderr = await self._execute_gwt(args)
-                message = re.sub(r"\x1b\[[0-9;]*m", "", (stdout + stderr).decode("utf-8", errors="replace"))
-                if code == 0:
-                    try:
-                        await validate_video_file(temporary)
-                    except Exception:
-                        raise ResultStorageError("video_processing_output_invalid") from None
-                    temporary.replace(output_path)
-                    debug_logger.log_runtime_event("video_postprocessing_completed", stage="watermark",
-                                                   reason="legacy" if legacy else "current")
-                    return
+            # Auto detects both the current diamond and small Veo wordmark.
+            # Legacy mode blindly subtracts the old text template even when
+            # absent, leaving a dark "Veo" on previously unmarked videos.
+            args = [command, "--no-banner", "--quiet", "--veo", "--mark", "auto", "--cpu",
+                    "-i", str(input_path), "-o", str(temporary)]
+            code, stdout, stderr = await self._execute_gwt(args)
+            message = re.sub(r"\x1b\[[0-9;]*m", "", (stdout + stderr).decode("utf-8", errors="replace"))
+            skipped = self._is_unmarked_video(code, message)
+            if skipped:
                 temporary.unlink(missing_ok=True)
-                if not legacy and self._needs_legacy_profile(code, message):
-                    debug_logger.log_runtime_event("video_postprocessing_profile_fallback", stage="watermark",
-                                                   reason="legacy_profile_required", status_code=code)
-                    continue
+                # Preserve audio, timing and every byte; mandatory S3 delivery
+                # still runs after this step, with no upstream resubmission.
+                await asyncio.to_thread(shutil.copyfile, input_path, temporary)
+            elif code != 0:
                 debug_logger.log_runtime_event("video_postprocessing_failed", stage="watermark",
-                                               reason="legacy" if legacy else "current", status_code=code)
+                                               reason="auto", status_code=code)
                 raise ResultStorageError("video_processing_failed")
+            try:
+                await validate_video_file(temporary)
+            except Exception:
+                raise ResultStorageError("video_processing_output_invalid") from None
+            temporary.replace(output_path)
+            debug_logger.log_runtime_event("video_postprocessing_completed", stage="watermark",
+                                           reason="no_watermark_preserved" if skipped else "auto_detected")
         except FileNotFoundError as exc:
             raise ResultStorageError("video_processor_unavailable") from exc
         finally:
             temporary.unlink(missing_ok=True)
 
     @staticmethod
-    def _needs_legacy_profile(code: int, message: str) -> bool:
+    def _is_unmarked_video(code: int, message: str) -> bool:
         return (code == 1 and "[SKIP]" in message
-                and "no Gemini 3.5 diamond detected" in message
-                and "try --legacy" in message
-                and "[ERROR]" not in message)
+                and ("no Gemini 3.5 diamond detected" in message or "no watermark detected" in message.lower())
+                and not any(marker in message for marker in ("[ERROR]", "[FAIL]", "[FAILED]")))
 
     async def _execute_gwt(self, args):
         process = await asyncio.create_subprocess_exec(
