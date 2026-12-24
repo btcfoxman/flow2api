@@ -109,7 +109,10 @@ async def download_video_file(resolve, cache_dir, timeout=180, *, fallback_proxy
                 try:
                     # Leave time for alternative routes; preserve verified ranges
                     # so a timeout near the end never forces a full re-download.
-                    route_budget = min(60, remaining)
+                    # The verified 6.7 MB sample needs ~71 s over the faster
+                    # direct route. Avoid cutting a healthy transfer at 60 s;
+                    # the shared deadline still bounds every fallback together.
+                    route_budget = min(90 if route == "direct" else 60, remaining)
                     async with asyncio.timeout(route_budget):
                         async with httpx.AsyncClient(trust_env=False, proxy=proxy, http2=False,
                                                      timeout=httpx.Timeout(min(15, route_budget), connect=min(5, route_budget))) as session:
