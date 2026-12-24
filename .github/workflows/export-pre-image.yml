@@ -1,6 +1,9 @@
 name: Export verified pre image
 
 on:
+  push:
+    branches: [pre]
+    paths: [.github/workflows/export-pre-image.yml]
   workflow_dispatch:
     inputs:
       image_sha:
@@ -26,7 +29,7 @@ jobs:
 
       - name: Export an already built immutable image
         env:
-          IMAGE_SHA: ${{ inputs.image_sha }}
+          IMAGE_SHA: ${{ inputs.image_sha || 'c2561045328ae707db4d3e11069a75fdd5da5712' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -43,7 +46,7 @@ jobs:
       - name: Publish recovery artifact
         uses: actions/upload-artifact@v4
         with:
-          name: flow2api-image-${{ inputs.image_sha }}
+          name: flow2api-image-${{ inputs.image_sha || 'c2561045328ae707db4d3e11069a75fdd5da5712' }}
           path: export/
           compression-level: 0
           retention-days: 1
