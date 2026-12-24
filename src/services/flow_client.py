@@ -2059,7 +2059,8 @@ class FlowClient:
                 raise AngularProtocolError("Flow video download account egress is unavailable")
             return {"url": url, "proxy_url": fingerprint["proxy_url"], "user_agent": fingerprint.get("user_agent")}
 
-        return await download_video_file(resolve, cache_dir)
+        fallback_proxy = await self.proxy_manager.get_media_proxy_url() if self.proxy_manager else None
+        return await download_video_file(resolve, cache_dir, fallback_proxy_url=fallback_proxy)
 
     async def download_flow_image(self, token_id, project_id, image_url):
         """Download a completed image through its owning browser, never relaunch."""

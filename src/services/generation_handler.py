@@ -3610,8 +3610,13 @@ class GenerationHandler:
                             )
                             download_args["input_filename"] = downloaded["filename"]
                             response_state["video_download"] = {
-                                key: downloaded[key] for key in ("bytes", "width", "height", "duration")
+                                key: downloaded[key] for key in ("bytes", "width", "height", "duration",
+                                    "route", "attempts", "resumed_bytes", "duration_ms") if key in downloaded
                             }
+                            await self._update_request_log_progress(
+                                request_log_state, token_id=token.id, status_text="video_postprocessing", progress=94,
+                                response_extra={"video_download": response_state["video_download"]},
+                            )
                         except Exception as exc:
                             if isinstance(exc, AngularProtocolError):
                                 response_state["video_download"] = exc.diagnostics

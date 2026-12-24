@@ -71,8 +71,9 @@ async def test_native_download_queries_original_with_same_account_project_and_pr
     from src.services.flow_client import FlowClient
     service = SimpleNamespace(fetch_json=AsyncMock(return_value={'rpc_payload': original_media()}),
                               get_fingerprint=Mock(return_value={'proxy_url':'socks5://account:20019','user_agent':'owner-agent'}))
-    async def download_file(resolve, cache_dir):
+    async def download_file(resolve, cache_dir, **options):
         assert cache_dir == tmp_path
+        assert options == {'fallback_proxy_url': None}
         binding = await resolve()
         assert binding == {'url':CDN,'proxy_url':'socks5://account:20019','user_agent':'owner-agent'}
         return {'filename':'original.mp4'}
@@ -95,7 +96,7 @@ async def test_original_download_fails_closed_on_binding_mismatch(tmp_path,fault
     if fault=='wrong_media': row[0]='other-media'
     service=SimpleNamespace(fetch_json=AsyncMock(return_value={'rpc_payload':row}),
                             get_fingerprint=Mock(return_value=None if fault=='no_proxy_binding' else {'proxy_url':None}))
-    async def download_file(resolve,*args): return await resolve()
+    async def download_file(resolve,*args,**kwargs): return await resolve()
     with patch('src.services.browser_captcha_native_cdp.BrowserCaptchaService.get_instance',AsyncMock(return_value=service)), \
          patch.object(download,'download_video_file',side_effect=download_file):
         with pytest.raises(AngularProtocolError):
@@ -160,11 +161,12 @@ def test_original_download_allowlist(bad):
 
 
 class Response:
-    def __init__(self, *, status=200, mime='video/mp4', length=8, chunks=None):
+    def __init__(self, *, status=200, mime='video/mp4', length=8, chunks=None, extra_headers=None):
         self.status_code=status
         self.headers={'content-type':mime, 'content-length':str(length)}
+        self.headers.update(extra_headers or {})
         self.chunks=chunks if chunks is not None else [b'first',b'end']
-    async def aiter_content(self):
+    async def aiter_bytes(self):
         for item in self.chunks:
             if isinstance(item, BaseException):
                 raise item
@@ -175,21 +177,22 @@ def sessions(monkeypatch, responses):
     calls=[]
     class Session:
         def __init__(self,**kwargs):
-            assert kwargs == {'trust_env':False}
+            assert kwargs['trust_env'] is False and kwargs['http2'] is False
+            self.proxy = kwargs['proxy']
         async def __aenter__(self): return self
         async def __aexit__(self,*args): pass
         @asynccontextmanager
         async def stream(self,method,url,**kwargs):
-            calls.append((method,url,kwargs))
+            calls.append((method,url,{**kwargs, 'proxy': self.proxy}))
             yield responses.pop(0)
-    monkeypatch.setattr(download,'AsyncSession',Session)
+    monkeypatch.setattr(download.httpx,'AsyncClient',Session)
     monkeypatch.setattr(download.asyncio,'sleep',AsyncMock())
     monkeypatch.setattr(download,'validate_video_file',AsyncMock(return_value={'width':720,'height':1280,'duration':4}))
     return calls
 
 
 @pytest.mark.asyncio
-async def test_stream_retry_refreshes_url_preserves_proxy_and_atomic_file(monkeypatch,tmp_path):
+async def test_expired_signed_url_refreshes_owner_binding_then_uses_direct_http1(monkeypatch,tmp_path):
     calls=sessions(monkeypatch,[Response(status=403),Response()])
     resolve=AsyncMock(side_effect=[{'url':CDN,'proxy_url':'socks5://account:20019'},
                                   {'url':CDN+'&attempt=2','proxy_url':'socks5://account:20019'}])
@@ -198,7 +201,7 @@ async def test_stream_retry_refreshes_url_preserves_proxy_and_atomic_file(monkey
     assert result['bytes'] == 8 and (tmp_path/result['filename']).read_bytes() == b'firstend'
     assert len(list(tmp_path.iterdir())) == 1
     assert calls[1][1].endswith('attempt=2')
-    assert all(c[0]=='GET' and c[2]['proxy']=='socks5://account:20019' and not c[2]['allow_redirects'] for c in calls)
+    assert all(c[0]=='GET' and c[2]['proxy'] is None and not c[2]['follow_redirects'] for c in calls)
     download.validate_video_file.assert_awaited_once()
 
 
@@ -226,7 +229,7 @@ async def test_canceled_download_removes_partial_without_retry(monkeypatch,tmp_p
 @pytest.mark.asyncio
 async def test_stalled_body_has_overall_deadline_and_removes_partial(monkeypatch,tmp_path):
     class Stalled(Response):
-        async def aiter_content(self):
+        async def aiter_bytes(self):
             yield b'part'
             await asyncio.Event().wait()
     sessions(monkeypatch,[Stalled(),Stalled()])
@@ -235,7 +238,7 @@ async def test_stalled_body_has_overall_deadline_and_removes_partial(monkeypatch
         await download.download_video_file(resolve,tmp_path,timeout=0.02)
     assert error.value.diagnostics['error_type']=='TimeoutError'
     assert error.value.diagnostics['stage']=='download_body'
-    assert resolve.await_count==2 and not list(tmp_path.iterdir())
+    assert resolve.await_count==1 and not list(tmp_path.iterdir())
 
 
 @pytest.mark.asyncio
@@ -245,6 +248,70 @@ async def test_octet_stream_still_requires_mp4_validation(monkeypatch,tmp_path):
     with pytest.raises(AngularProtocolError):
         await download.download_video_file(AsyncMock(return_value={'url':CDN}),tmp_path)
     assert download.validate_video_file.await_count==2 and not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_partial_download_resumes_on_account_route_with_same_strong_validator(monkeypatch,tmp_path):
+    calls=sessions(monkeypatch,[
+        Response(chunks=[b'first',TimeoutError()],extra_headers={'etag':'"same"'}),
+        Response(status=206,length=3,chunks=[b'end'],extra_headers={
+            'etag':'"same"','content-range':'bytes 5-7/8'}),
+    ])
+    resolve=AsyncMock(return_value={'url':CDN,'proxy_url':'socks5://account:20019'})
+    result=await download.download_video_file(resolve,tmp_path)
+    assert (tmp_path/result['filename']).read_bytes()==b'firstend'
+    assert result['route']=='account_proxy' and result['resumed_bytes']==5
+    assert result['attempts']==2 and resolve.await_count==1
+    assert calls[0][2]['proxy'] is None
+    assert calls[1][2]['proxy']=='socks5://account:20019'
+    assert calls[1][2]['headers']['Range']=='bytes=5-'
+    assert calls[1][2]['headers']['If-Range']=='"same"'
+    assert len(list(tmp_path.iterdir()))==1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('headers',[
+    {'etag':'"changed"','content-range':'bytes 5-7/8'},
+    {'etag':'"same"','content-range':'bytes 4-7/8'},
+    {'etag':'"same"','content-range':'bytes 5-8/9'},
+    {'etag':'"same"'},
+])
+async def test_invalid_resume_never_splices_different_file_or_range(monkeypatch,tmp_path,headers):
+    calls=sessions(monkeypatch,[
+        Response(chunks=[b'first',TimeoutError()],extra_headers={'etag':'"same"'}),
+        Response(status=206,length=3,chunks=[b'BAD'],extra_headers=headers),
+        Response(),
+    ])
+    resolve=AsyncMock(return_value={'url':CDN,'proxy_url':'http://account:20019'})
+    result=await download.download_video_file(resolve,tmp_path)
+    assert (tmp_path/result['filename']).read_bytes()==b'firstend'
+    assert 'Range' not in calls[2][2]['headers'] and resolve.await_count==2
+
+
+@pytest.mark.asyncio
+async def test_server_ignoring_range_replaces_instead_of_appending(monkeypatch,tmp_path):
+    sessions(monkeypatch,[Response(chunks=[b'first',TimeoutError()],extra_headers={'etag':'"same"'}),Response()])
+    result=await download.download_video_file(AsyncMock(return_value={'url':CDN,'proxy_url':'http://account:20019'}),tmp_path)
+    assert (tmp_path/result['filename']).read_bytes()==b'firstend'
+
+
+@pytest.mark.asyncio
+async def test_configured_media_proxy_is_last_fallback_and_no_proxy_environment_is_inherited(monkeypatch,tmp_path):
+    calls=sessions(monkeypatch,[Response(chunks=[TimeoutError()]),Response(chunks=[TimeoutError()]),Response()])
+    resolve=AsyncMock(return_value={'url':CDN,'proxy_url':'http://account:20019'})
+    result=await download.download_video_file(resolve,tmp_path,fallback_proxy_url='http://default:10809')
+    assert [c[2]['proxy']for c in calls]==[None,'http://account:20019','http://default:10809']
+    assert result['route']=='media_proxy' and resolve.await_count==1
+
+
+@pytest.mark.asyncio
+async def test_stalled_owner_resolution_is_also_bounded(monkeypatch,tmp_path):
+    sessions(monkeypatch,[])
+    async def resolve():await asyncio.Event().wait()
+    with pytest.raises(AngularProtocolError) as error:
+        await asyncio.wait_for(download.download_video_file(resolve,tmp_path,timeout=.02),.3)
+    assert error.value.diagnostics['stage']=='resolve_original'
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.asyncio
