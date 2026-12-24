@@ -1,0 +1,50 @@
+name: Export verified pre image
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_sha:
+        description: Existing pre image commit SHA to export
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Export an already built immutable image
+        env:
+          IMAGE_SHA: ${{ inputs.image_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          image="ghcr.io/btcfoxman/flow2api:${IMAGE_SHA}"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$IMAGE_SHA"
+          mkdir -p export
+          docker image inspect "$image" > export/image.inspect.json
+          docker save "$image" | gzip -1 > export/image.tar.gz
+          (cd export && sha256sum image.tar.gz | tee image.sha256)
+          echo "Exported existing CI image ${IMAGE_SHA}; no application build performed."
+
+      - name: Publish recovery artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flow2api-image-${{ inputs.image_sha }}
+          path: export/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
