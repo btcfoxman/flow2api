@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import shutil
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
@@ -172,8 +173,10 @@ class WatermarkProcessor:
 
     async def _process_local_video(self, input_path: Path) -> str:
         output_path = self._build_output_path(input_path)
-
+        queued_at = time.monotonic()
         async with self._semaphore:
+            debug_logger.log_runtime_event("video_postprocessing_slot_acquired", stage="watermark_queue",
+                                           duration_ms=int((time.monotonic() - queued_at) * 1000))
             valid_cached_output = False
             if output_path.exists():
                 try:
@@ -199,6 +202,7 @@ class WatermarkProcessor:
             or "gwt-video"
         )
         temporary = output_path.with_name(f"{output_path.stem}.{uuid.uuid4().hex}.partial.mp4")
+        started_at = time.monotonic()
         debug_logger.log_info(f"[GWT] queue processing: {input_path.name}")
         try:
             # Auto detects both the current diamond and small Veo wordmark.
@@ -224,7 +228,8 @@ class WatermarkProcessor:
                 raise ResultStorageError("video_processing_output_invalid") from None
             temporary.replace(output_path)
             debug_logger.log_runtime_event("video_postprocessing_completed", stage="watermark",
-                                           reason="no_watermark_preserved" if skipped else "auto_detected")
+                                           reason="no_watermark_preserved" if skipped else "auto_detected",
+                                           duration_ms=int((time.monotonic() - started_at) * 1000))
         except FileNotFoundError as exc:
             raise ResultStorageError("video_processor_unavailable") from exc
         finally:
@@ -237,12 +242,21 @@ class WatermarkProcessor:
                 and not any(marker in message for marker in ("[ERROR]", "[FAIL]", "[FAILED]")))
 
     async def _execute_gwt(self, args):
+        # CPU-only processing can legitimately exceed five minutes while other
+        # services are busy. Keep a hard, configurable ceiling; never retry the
+        # upstream generation or publish an incomplete/untreated file on timeout.
+        try:
+            timeout = max(300, min(900, int(os.getenv("FLOW2API_GWT_VIDEO_TIMEOUT_SECONDS", "900"))))
+        except (TypeError, ValueError):
+            timeout = 900
+        debug_logger.log_runtime_event("video_postprocessing_started", stage="watermark",
+                                       timeout_seconds=timeout)
         process = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             **({"start_new_session": True} if os.name != "nt" else {}),
         )
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=300)
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
             return process.returncode, stdout, stderr
         except asyncio.TimeoutError:
             raise ResultStorageError("video_processing_timeout") from None
